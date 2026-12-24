@@ -1,0 +1,649 @@
+import { supabase } from './supabase';
+import {
+  DEMO_ADMIN_CREDENTIAL,
+  DEMO_TEACHER_PASSWORDS,
+  loadDemoState,
+  resetDemoState,
+  saveDemoState,
+} from './demoData';
+import type {
+  AdminUser,
+  AppDatabaseState,
+  DataSourceMode,
+  ExamSettings,
+  MarkRecord,
+  Student,
+  Submission,
+  Teacher,
+} from '../types';
+
+function makeId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export async function detectDataSource(): Promise<{
+  mode: DataSourceMode;
+  reason?: string;
+}> {
+  try {
+    const { error } = await supabase
+      .from('teachers_public')
+      .select('id', { count: 'exact', head: true });
+
+    if (!error) {
+      return { mode: 'supabase' };
+    }
+    return {
+      mode: 'demo',
+      reason:
+        error.code === 'PGRST205' || error.message.includes('schema cache')
+          ? 'Supabase project connected, but exam tables are not created yet. Run the Setup SQL in Supabase SQL Editor to go live.'
+          : error.message,
+    };
+  } catch (err) {
+    return {
+      mode: 'demo',
+      reason: err instanceof Error ? err.message : 'Unable to reach Supabase.',
+    };
+  }
+}
+
+export async function fetchAllData(mode: DataSourceMode): Promise<AppDatabaseState> {
+  if (mode !== 'supabase') {
+    return loadDemoState();
+  }
+
+  const [settingsRes, teachersRes, studentsRes, submissionsRes, marksRes] =
+    await Promise.all([
+      supabase.from('exam_settings').select('*').eq('id', 1).maybeSingle(),
+      supabase
+        .from('teachers_public')
+        .select('*')
+        .order('assigned_class', { ascending: true })
+        .order('assigned_subject', { ascending: true }),
+      supabase
+        .from('students')
+        .select('*')
+        .order('class_name', { ascending: true })
+        .order('roll_number', { ascending: true }),
+      supabase.from('submissions').select('*'),
+      supabase.from('marks').select('*'),
+    ]);
+
+  if (teachersRes.error) throw teachersRes.error;
+  if (studentsRes.error) throw studentsRes.error;
+  if (submissionsRes.error) throw submissionsRes.error;
+  if (marksRes.error) throw marksRes.error;
+
+  const settings: ExamSettings = settingsRes.data || {
+    id: 1,
+    institution_name: 'Horizon Model High School',
+    exam_title: 'Annual Term Examination 2026',
+    academic_year: '2026–2027',
+    default_max_marks: 100,
+    default_passing_marks: 33,
+  };
+
+  return {
+    settings,
+    teachers: (teachersRes.data || []) as Teacher[],
+    students: (studentsRes.data || []) as Student[],
+    submissions: (submissionsRes.data || []) as Submission[],
+    marks: (marksRes.data || []).map((m) => ({
+      ...m,
+      obtained_marks: m.obtained_marks === null ? null : Number(m.obtained_marks),
+    })) as MarkRecord[],
+  };
+}
+
+export function subscribeToRealtimeChanges(
+  mode: DataSourceMode,
+  onChange: () => void
+): () => void {
+  if (mode !== 'supabase') {
+    const handler = (e: StorageEvent) => {
+      if (e.key === 'exam_office_demo_db_v1') onChange();
+    };
+    window.addEventListener('storage', handler);
+    return () => window.removeEventListener('storage', handler);
+  }
+
+  const channel = supabase
+    .channel('exam-office-live')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'submissions' }, onChange)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'marks' }, onChange)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, onChange)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'exam_settings' }, onChange)
+    .subscribe();
+
+  return () => {
+    supabase.removeChannel(channel);
+  };
+}
+
+export async function loginTeacher(
+  mode: DataSourceMode,
+  teacherCode: string,
+  password: string
+): Promise<Teacher> {
+  const cleanCode = teacherCode.trim().toUpperCase();
+  if (!cleanCode || !password) {
+    throw new Error('Please enter both Teacher ID and Password.');
+  }
+
+  if (mode === 'supabase') {
+    const { data, error } = await supabase.rpc('verify_teacher_login', {
+      p_teacher_code: cleanCode,
+      p_password: password,
+    });
+    if (error) throw new Error(error.message);
+    if (!data) throw new Error('Invalid Teacher ID or Password.');
+    return data as Teacher;
+  }
+
+  const db = loadDemoState();
+  const teacher = db.teachers.find(
+    (t) => t.teacher_code.toUpperCase() === cleanCode && t.is_active
+  );
+  const expected = DEMO_TEACHER_PASSWORDS[cleanCode] || 'pass123';
+  if (!teacher || password !== expected) {
+    throw new Error('Invalid Teacher ID or Password. (Demo password: pass123)');
+  }
+  return teacher;
+}
+
+export async function loginAdmin(
+  mode: DataSourceMode,
+  username: string,
+  password: string
+): Promise<AdminUser> {
+  const cleanUser = username.trim().toLowerCase();
+  if (!cleanUser || !password) {
+    throw new Error('Please enter both Admin Username and Password.');
+  }
+
+  if (mode === 'supabase') {
+    const { data, error } = await supabase.rpc('verify_admin_login', {
+      p_username: cleanUser,
+      p_password: password,
+    });
+    if (error) throw new Error(error.message);
+    if (!data) throw new Error('Invalid Admin credentials.');
+    return data as AdminUser;
+  }
+
+  if (
+    cleanUser !== DEMO_ADMIN_CREDENTIAL.username ||
+    password !== DEMO_ADMIN_CREDENTIAL.password
+  ) {
+    throw new Error('Invalid Admin credentials. (Demo: admin / admin123)');
+  }
+
+  return {
+    id: 'admin-demo-1',
+    username: DEMO_ADMIN_CREDENTIAL.username,
+    full_name: DEMO_ADMIN_CREDENTIAL.full_name,
+  };
+}
+
+export interface MarkEntryPayload {
+  student_id: string;
+  obtained_marks: number | null;
+  is_absent: boolean;
+  remarks?: string;
+}
+
+export async function saveTeacherSubmission(
+  mode: DataSourceMode,
+  teacher: Teacher,
+  entries: MarkEntryPayload[],
+  targetStatus: 'draft' | 'submitted'
+): Promise<AppDatabaseState> {
+  const now = new Date().toISOString();
+
+  if (mode === 'supabase') {
+    // 1. Upsert submission record
+    const subPayload = {
+      teacher_id: teacher.id,
+      class_name: teacher.assigned_class,
+      subject_name: teacher.assigned_subject,
+      max_marks: teacher.max_marks,
+      status: targetStatus,
+      submitted_at: targetStatus === 'submitted' ? now : null,
+      updated_at: now,
+    };
+
+    const { data: subRow, error: subErr } = await supabase
+      .from('submissions')
+      .upsert(subPayload, { onConflict: 'teacher_id,class_name,subject_name' })
+      .select()
+      .single();
+
+    if (subErr) throw new Error(subErr.message);
+
+    // 2. Upsert marks rows
+    if (entries.length > 0) {
+      const marksRows = entries.map((e) => ({
+        submission_id: subRow.id,
+        student_id: e.student_id,
+        teacher_id: teacher.id,
+        class_name: teacher.assigned_class,
+        subject_name: teacher.assigned_subject,
+        obtained_marks: e.is_absent ? null : e.obtained_marks,
+        max_marks: teacher.max_marks,
+        is_absent: e.is_absent,
+        remarks: e.remarks || '',
+        updated_at: now,
+      }));
+
+      const { error: marksErr } = await supabase
+        .from('marks')
+        .upsert(marksRows, { onConflict: 'student_id,class_name,subject_name' });
+
+      if (marksErr) throw new Error(marksErr.message);
+    }
+
+    return fetchAllData(mode);
+  }
+
+  // Demo mode
+  const db = loadDemoState();
+  let sub = db.submissions.find(
+    (s) =>
+      s.teacher_id === teacher.id &&
+      s.class_name === teacher.assigned_class &&
+      s.subject_name === teacher.assigned_subject
+  );
+
+  if (!sub) {
+    sub = {
+      id: makeId('sub'),
+      teacher_id: teacher.id,
+      class_name: teacher.assigned_class,
+      subject_name: teacher.assigned_subject,
+      max_marks: teacher.max_marks,
+      status: targetStatus,
+      submitted_at: targetStatus === 'submitted' ? now : null,
+      unlocked_at: null,
+      unlocked_by: null,
+      admin_note: '',
+      updated_at: now,
+    };
+    db.submissions.push(sub);
+  } else {
+    sub.status = targetStatus;
+    sub.max_marks = teacher.max_marks;
+    sub.updated_at = now;
+    if (targetStatus === 'submitted') {
+      sub.submitted_at = now;
+    }
+  }
+
+  for (const entry of entries) {
+    const existing = db.marks.find(
+      (m) =>
+        m.student_id === entry.student_id &&
+        m.class_name === teacher.assigned_class &&
+        m.subject_name === teacher.assigned_subject
+    );
+    if (existing) {
+      existing.submission_id = sub.id;
+      existing.obtained_marks = entry.is_absent ? null : entry.obtained_marks;
+      existing.is_absent = entry.is_absent;
+      existing.max_marks = teacher.max_marks;
+      existing.remarks = entry.remarks || '';
+      existing.updated_at = now;
+    } else {
+      db.marks.push({
+        id: makeId('m'),
+        submission_id: sub.id,
+        student_id: entry.student_id,
+        teacher_id: teacher.id,
+        class_name: teacher.assigned_class,
+        subject_name: teacher.assigned_subject,
+        obtained_marks: entry.is_absent ? null : entry.obtained_marks,
+        max_marks: teacher.max_marks,
+        is_absent: entry.is_absent,
+        remarks: entry.remarks || '',
+        updated_at: now,
+      });
+    }
+  }
+
+  saveDemoState(db);
+  return db;
+}
+
+export async function toggleSubmissionLock(
+  mode: DataSourceMode,
+  teacher: Teacher,
+  unlock: boolean,
+  adminName: string,
+  note?: string
+): Promise<AppDatabaseState> {
+  const now = new Date().toISOString();
+  const nextStatus = unlock ? 'unlocked' : 'submitted';
+
+  if (mode === 'supabase') {
+    const { error } = await supabase.from('submissions').upsert(
+      {
+        teacher_id: teacher.id,
+        class_name: teacher.assigned_class,
+        subject_name: teacher.assigned_subject,
+        max_marks: teacher.max_marks,
+        status: nextStatus,
+        submitted_at: unlock ? null : now,
+        unlocked_at: unlock ? now : null,
+        unlocked_by: unlock ? adminName : null,
+        admin_note: note ?? '',
+        updated_at: now,
+      },
+      { onConflict: 'teacher_id,class_name,subject_name' }
+    );
+    if (error) throw new Error(error.message);
+    return fetchAllData(mode);
+  }
+
+  const db = loadDemoState();
+  let sub = db.submissions.find(
+    (s) =>
+      s.teacher_id === teacher.id &&
+      s.class_name === teacher.assigned_class &&
+      s.subject_name === teacher.assigned_subject
+  );
+
+  if (!sub) {
+    sub = {
+      id: makeId('sub'),
+      teacher_id: teacher.id,
+      class_name: teacher.assigned_class,
+      subject_name: teacher.assigned_subject,
+      max_marks: teacher.max_marks,
+      status: nextStatus,
+      submitted_at: unlock ? null : now,
+      unlocked_at: unlock ? now : null,
+      unlocked_by: unlock ? adminName : null,
+      admin_note: note ?? '',
+      updated_at: now,
+    };
+    db.submissions.push(sub);
+  } else {
+    sub.status = nextStatus;
+    if (unlock) {
+      sub.unlocked_at = now;
+      sub.unlocked_by = adminName;
+    } else {
+      sub.submitted_at = now;
+    }
+    if (note !== undefined) sub.admin_note = note;
+    sub.updated_at = now;
+  }
+
+  saveDemoState(db);
+  return db;
+}
+
+export async function adminUpdateMark(
+  mode: DataSourceMode,
+  teacher: Teacher,
+  studentId: string,
+  obtainedMarks: number | null,
+  isAbsent: boolean,
+  remarks: string
+): Promise<AppDatabaseState> {
+  const now = new Date().toISOString();
+
+  if (mode === 'supabase') {
+    // Ensure a submission row exists
+    const { data: existingSub } = await supabase
+      .from('submissions')
+      .select('id')
+      .eq('teacher_id', teacher.id)
+      .eq('class_name', teacher.assigned_class)
+      .eq('subject_name', teacher.assigned_subject)
+      .maybeSingle();
+
+    let subId = existingSub?.id as string | undefined;
+    if (!subId) {
+      const { data: newSub, error: subErr } = await supabase
+        .from('submissions')
+        .insert({
+          teacher_id: teacher.id,
+          class_name: teacher.assigned_class,
+          subject_name: teacher.assigned_subject,
+          max_marks: teacher.max_marks,
+          status: 'draft',
+          updated_at: now,
+        })
+        .select()
+        .single();
+      if (subErr) throw new Error(subErr.message);
+      subId = newSub.id;
+    }
+
+    const { error } = await supabase.from('marks').upsert(
+      {
+        submission_id: subId,
+        student_id: studentId,
+        teacher_id: teacher.id,
+        class_name: teacher.assigned_class,
+        subject_name: teacher.assigned_subject,
+        obtained_marks: isAbsent ? null : obtainedMarks,
+        max_marks: teacher.max_marks,
+        is_absent: isAbsent,
+        remarks,
+        updated_at: now,
+      },
+      { onConflict: 'student_id,class_name,subject_name' }
+    );
+    if (error) throw new Error(error.message);
+    return fetchAllData(mode);
+  }
+
+  const db = loadDemoState();
+  let sub = db.submissions.find(
+    (s) =>
+      s.teacher_id === teacher.id &&
+      s.class_name === teacher.assigned_class &&
+      s.subject_name === teacher.assigned_subject
+  );
+  if (!sub) {
+    sub = {
+      id: makeId('sub'),
+      teacher_id: teacher.id,
+      class_name: teacher.assigned_class,
+      subject_name: teacher.assigned_subject,
+      max_marks: teacher.max_marks,
+      status: 'draft',
+      submitted_at: null,
+      unlocked_at: null,
+      unlocked_by: null,
+      admin_note: '',
+      updated_at: now,
+    };
+    db.submissions.push(sub);
+  }
+
+  const existing = db.marks.find(
+    (m) =>
+      m.student_id === studentId &&
+      m.class_name === teacher.assigned_class &&
+      m.subject_name === teacher.assigned_subject
+  );
+
+  if (existing) {
+    existing.obtained_marks = isAbsent ? null : obtainedMarks;
+    existing.is_absent = isAbsent;
+    existing.remarks = remarks;
+    existing.updated_at = now;
+  } else {
+    db.marks.push({
+      id: makeId('m'),
+      submission_id: sub.id,
+      student_id: studentId,
+      teacher_id: teacher.id,
+      class_name: teacher.assigned_class,
+      subject_name: teacher.assigned_subject,
+      obtained_marks: isAbsent ? null : obtainedMarks,
+      max_marks: teacher.max_marks,
+      is_absent: isAbsent,
+      remarks,
+      updated_at: now,
+    });
+  }
+
+  saveDemoState(db);
+  return db;
+}
+
+export async function importStudentsBulk(
+  mode: DataSourceMode,
+  rows: Array<{
+    roll_number: string;
+    full_name: string;
+    father_name?: string;
+    class_name: string;
+  }>
+): Promise<{ insertedOrUpdated: number; state: AppDatabaseState }> {
+  const cleanRows = rows
+    .map((r) => ({
+      roll_number: r.roll_number.trim(),
+      full_name: r.full_name.trim(),
+      father_name: (r.father_name || '').trim(),
+      class_name: r.class_name.trim(),
+    }))
+    .filter((r) => r.roll_number && r.full_name && r.class_name);
+
+  if (cleanRows.length === 0) {
+    throw new Error('No valid student rows found. Ensure Roll Number, Name, and Class are filled.');
+  }
+
+  // Deduplicate by roll_number keeping last
+  const dedupMap = new Map<string, (typeof cleanRows)[number]>();
+  for (const r of cleanRows) {
+    dedupMap.set(r.roll_number.toUpperCase(), r);
+  }
+  const uniqueRows = Array.from(dedupMap.values());
+
+  if (mode === 'supabase') {
+    const { error } = await supabase
+      .from('students')
+      .upsert(uniqueRows, { onConflict: 'roll_number' });
+    if (error) throw new Error(error.message);
+    const state = await fetchAllData(mode);
+    return { insertedOrUpdated: uniqueRows.length, state };
+  }
+
+  const db = loadDemoState();
+  for (const row of uniqueRows) {
+    const existing = db.students.find(
+      (s) => s.roll_number.toUpperCase() === row.roll_number.toUpperCase()
+    );
+    if (existing) {
+      existing.full_name = row.full_name;
+      existing.father_name = row.father_name;
+      existing.class_name = row.class_name;
+    } else {
+      db.students.push({
+        id: makeId('stu'),
+        roll_number: row.roll_number,
+        full_name: row.full_name,
+        father_name: row.father_name,
+        class_name: row.class_name,
+      });
+    }
+  }
+  db.students.sort(
+    (a, b) =>
+      a.class_name.localeCompare(b.class_name) ||
+      a.roll_number.localeCompare(b.roll_number)
+  );
+  saveDemoState(db);
+  return { insertedOrUpdated: uniqueRows.length, state: db };
+}
+
+export async function addTeacher(
+  mode: DataSourceMode,
+  payload: {
+    teacher_code: string;
+    full_name: string;
+    password: string;
+    assigned_class: string;
+    assigned_subject: string;
+    max_marks: number;
+    passing_marks: number;
+  }
+): Promise<AppDatabaseState> {
+  if (mode === 'supabase') {
+    const { error } = await supabase.rpc('create_teacher_account', {
+      p_teacher_code: payload.teacher_code,
+      p_full_name: payload.full_name,
+      p_password: payload.password,
+      p_assigned_class: payload.assigned_class,
+      p_assigned_subject: payload.assigned_subject,
+      p_max_marks: payload.max_marks,
+      p_passing_marks: payload.passing_marks,
+    });
+    if (error) throw new Error(error.message);
+    return fetchAllData(mode);
+  }
+
+  const db = loadDemoState();
+  const code = payload.teacher_code.trim().toUpperCase();
+  if (db.teachers.some((t) => t.teacher_code.toUpperCase() === code)) {
+    throw new Error(`Teacher ID ${code} already exists.`);
+  }
+  db.teachers.push({
+    id: makeId('t'),
+    teacher_code: code,
+    full_name: payload.full_name.trim(),
+    assigned_class: payload.assigned_class.trim(),
+    assigned_subject: payload.assigned_subject.trim(),
+    max_marks: payload.max_marks,
+    passing_marks: payload.passing_marks,
+    is_active: true,
+    created_at: new Date().toISOString(),
+  });
+  DEMO_TEACHER_PASSWORDS[code] = payload.password;
+  saveDemoState(db);
+  return db;
+}
+
+export async function deleteStudent(
+  mode: DataSourceMode,
+  studentId: string
+): Promise<AppDatabaseState> {
+  if (mode === 'supabase') {
+    const { error } = await supabase.from('students').delete().eq('id', studentId);
+    if (error) throw new Error(error.message);
+    return fetchAllData(mode);
+  }
+
+  const db = loadDemoState();
+  db.students = db.students.filter((s) => s.id !== studentId);
+  db.marks = db.marks.filter((m) => m.student_id !== studentId);
+  saveDemoState(db);
+  return db;
+}
+
+export async function updateExamSettings(
+  mode: DataSourceMode,
+  settings: Partial<ExamSettings>
+): Promise<AppDatabaseState> {
+  const now = new Date().toISOString();
+  if (mode === 'supabase') {
+    const { error } = await supabase
+      .from('exam_settings')
+      .upsert({ id: 1, ...settings, updated_at: now });
+    if (error) throw new Error(error.message);
+    return fetchAllData(mode);
+  }
+  const db = loadDemoState();
+  db.settings = { ...db.settings, ...settings, updated_at: now };
+  saveDemoState(db);
+  return db;
+}
+
+export function resetDemoDatabase(): AppDatabaseState {
+  return resetDemoState();
+}
