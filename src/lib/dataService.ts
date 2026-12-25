@@ -755,6 +755,149 @@ export async function addTeacher(
   return db;
 }
 
+export async function deleteTeacherAccount(
+  mode: DataSourceMode,
+  teacherId: string
+): Promise<AppDatabaseState> {
+  if (mode === 'supabase') {
+    const { error } = await supabase.rpc('delete_teacher_account', {
+      p_teacher_id: teacherId,
+    });
+    if (error) {
+      if (error.message.includes('Could not find the function')) {
+        throw new Error(
+          'Please run supabase/migration_teachers_bulk.sql in Supabase SQL Editor once to enable deleting teachers.'
+        );
+      }
+      throw new Error(error.message);
+    }
+    return fetchAllData(mode);
+  }
+
+  const db = loadDemoState();
+  const target = db.teachers.find((t) => t.id === teacherId);
+  if (target) {
+    delete DEMO_TEACHER_PASSWORDS[target.teacher_code.toUpperCase()];
+  }
+  db.teachers = db.teachers.filter((t) => t.id !== teacherId);
+  db.submissions = db.submissions.filter((s) => s.teacher_id !== teacherId);
+  db.marks = db.marks.filter((m) => m.teacher_id !== teacherId);
+  saveDemoState(db);
+  return db;
+}
+
+export async function resetTeacherPassword(
+  mode: DataSourceMode,
+  teacherId: string,
+  teacherCode: string,
+  newPassword: string
+): Promise<void> {
+  if (!newPassword.trim()) {
+    throw new Error('Password cannot be empty.');
+  }
+  if (mode === 'supabase') {
+    const { error } = await supabase.rpc('reset_teacher_password', {
+      p_teacher_id: teacherId,
+      p_new_password: newPassword,
+    });
+    if (error) {
+      if (error.message.includes('Could not find the function')) {
+        throw new Error(
+          'Please run supabase/migration_teachers_bulk.sql in Supabase SQL Editor once to enable password resets.'
+        );
+      }
+      throw new Error(error.message);
+    }
+    return;
+  }
+
+  DEMO_TEACHER_PASSWORDS[teacherCode.toUpperCase()] = newPassword;
+}
+
+export interface BulkTeacherInput {
+  teacher_code: string;
+  full_name: string;
+  password: string;
+  assigned_subject: string;
+  assigned_class: string;
+  max_marks: number;
+  passing_marks: number;
+}
+
+export async function bulkImportTeachers(
+  mode: DataSourceMode,
+  rows: BulkTeacherInput[]
+): Promise<{
+  inserted: number;
+  updated: number;
+  total: number;
+  state: AppDatabaseState;
+}> {
+  if (rows.length === 0) {
+    throw new Error('No teachers to import.');
+  }
+
+  if (mode === 'supabase') {
+    const { data, error } = await supabase.rpc('bulk_upsert_teachers', {
+      p_teachers: rows,
+    });
+    if (error) {
+      if (error.message.includes('Could not find the function')) {
+        throw new Error(
+          'Please run supabase/migration_teachers_bulk.sql in Supabase SQL Editor once to enable bulk Excel teacher upload.'
+        );
+      }
+      throw new Error(error.message);
+    }
+    const state = await fetchAllData(mode);
+    const summary = (data || {}) as {
+      inserted?: number;
+      updated?: number;
+      total?: number;
+    };
+    return {
+      inserted: summary.inserted ?? rows.length,
+      updated: summary.updated ?? 0,
+      total: summary.total ?? rows.length,
+      state,
+    };
+  }
+
+  const db = loadDemoState();
+  let inserted = 0;
+  let updated = 0;
+  for (const r of rows) {
+    const code = r.teacher_code.trim().toUpperCase();
+    const existing = db.teachers.find(
+      (t) => t.teacher_code.toUpperCase() === code
+    );
+    if (existing) {
+      existing.full_name = r.full_name.trim();
+      existing.assigned_subject = r.assigned_subject.trim();
+      existing.assigned_class = r.assigned_class.trim();
+      existing.max_marks = r.max_marks;
+      existing.passing_marks = r.passing_marks;
+      updated++;
+    } else {
+      db.teachers.push({
+        id: makeId('t'),
+        teacher_code: code,
+        full_name: r.full_name.trim(),
+        assigned_class: r.assigned_class.trim(),
+        assigned_subject: r.assigned_subject.trim(),
+        max_marks: r.max_marks,
+        passing_marks: r.passing_marks,
+        is_active: true,
+        created_at: new Date().toISOString(),
+      });
+      inserted++;
+    }
+    DEMO_TEACHER_PASSWORDS[code] = r.password;
+  }
+  saveDemoState(db);
+  return { inserted, updated, total: inserted + updated, state: db };
+}
+
 export async function deleteStudent(
   mode: DataSourceMode,
   studentId: string

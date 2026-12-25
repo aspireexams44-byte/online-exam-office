@@ -522,3 +522,230 @@ export function exportResultsToExcel(
 
   XLSX.writeFile(wb, `${makeFileTag(filters, settings)}.xlsx`);
 }
+
+// =====================================================================
+// Teacher Bulk Upload (Excel / CSV) + Auto Username & Password Generator
+// =====================================================================
+
+export interface ParsedTeacherRow {
+  teacher_code: string;
+  full_name: string;
+  password: string;
+  assigned_subject: string;
+  assigned_class: string;
+  max_marks: number;
+  passing_marks: number;
+  auto_generated_code: boolean;
+  auto_generated_password: boolean;
+}
+
+const READABLE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+
+export function generateReadablePassword(length = 8): string {
+  const bytes = new Uint8Array(length);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += READABLE_CHARS[bytes[i] % READABLE_CHARS.length];
+  }
+  return out;
+}
+
+export function generateTeacherCode(
+  fullName: string,
+  usedCodes: Set<string>,
+  seqStart = 101
+): string {
+  // Clean prefix from name (e.g. "Prof. Ali Khan" -> "ALI")
+  const cleaned = fullName
+    .replace(/^(prof|dr|mr|mrs|ms|miss|sir|madam)\.?\s+/i, '')
+    .replace(/[^a-zA-Z]/g, '')
+    .toUpperCase();
+  const prefix = (cleaned.slice(0, 3) || 'TCH').padEnd(3, 'X');
+
+  let num = seqStart;
+  while (usedCodes.has(`${prefix}-${num}`)) {
+    num++;
+  }
+  const code = `${prefix}-${num}`;
+  usedCodes.add(code);
+  return code;
+}
+
+export async function parseTeacherSpreadsheet(
+  file: File,
+  existingTeacherCodes: string[]
+): Promise<ParsedTeacherRow[]> {
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array' });
+  const firstSheetName = workbook.SheetNames[0];
+  if (!firstSheetName) {
+    throw new Error('The uploaded file contains no sheets.');
+  }
+  const sheet = workbook.Sheets[firstSheetName];
+  const jsonRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
+    defval: '',
+  });
+
+  if (jsonRows.length === 0) {
+    throw new Error('No teacher rows found in the uploaded file.');
+  }
+
+  const usedCodes = new Set(
+    existingTeacherCodes.map((c) => c.trim().toUpperCase())
+  );
+  const parsed: ParsedTeacherRow[] = [];
+  let seq = 101;
+
+  for (const rawRow of jsonRows) {
+    const n: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawRow)) {
+      n[normalizeHeader(k)] = String(v ?? '').trim();
+    }
+
+    const fullName =
+      n.teacher_name ||
+      n.full_name ||
+      n.name ||
+      n.faculty_name ||
+      n.faculty ||
+      '';
+    if (!fullName) continue;
+
+    const subject =
+      n.subject ||
+      n.subject_name ||
+      n.assigned_subject ||
+      n.course ||
+      'General';
+
+    const rawClass = n.assigned_class || n.class_name || n.class || n.program || '';
+    const combined = parseClassName(rawClass);
+    const part = normalizePart(n.part || n.year || combined.part) || 'Part 1';
+    const program =
+      normalizeProgram(n.program || n.group || n.class || combined.program) ||
+      'FSC Pre Engg';
+    const section =
+      normalizeSection(n.section || n.wing || n.gender || combined.section) ||
+      'Boys';
+    const assignedClass = formatClassName(part, program, section);
+
+    const rawCode = (
+      n.username ||
+      n.teacher_id ||
+      n.teacher_code ||
+      n.user_id ||
+      n.login_id ||
+      n.id ||
+      n.code ||
+      ''
+    )
+      .toUpperCase()
+      .replace(/\s+/g, '');
+
+    let code = rawCode;
+    let autoCode = false;
+    if (!code || usedCodes.has(code)) {
+      code = generateTeacherCode(fullName, usedCodes, seq);
+      seq++;
+      autoCode = true;
+    } else {
+      usedCodes.add(code);
+    }
+
+    const rawPass = n.password || n.pass || n.pwd || n.pin || '';
+    const password = rawPass || generateReadablePassword(8);
+    const autoPass = !rawPass;
+
+    const maxMarksNum = Number(n.max_marks || n.total_marks || 50);
+    const maxMarks =
+      Number.isFinite(maxMarksNum) && maxMarksNum > 0 ? Math.round(maxMarksNum) : 50;
+    const passingMarks = Math.ceil(maxMarks * 0.33);
+
+    parsed.push({
+      teacher_code: code,
+      full_name: fullName,
+      password,
+      assigned_subject: subject,
+      assigned_class: assignedClass,
+      max_marks: maxMarks,
+      passing_marks: passingMarks,
+      auto_generated_code: autoCode,
+      auto_generated_password: autoPass,
+    });
+  }
+
+  if (parsed.length === 0) {
+    throw new Error(
+      'Could not find Teacher Name column. Please include header: Teacher Name (and optional Subject, Part, Class, Section, Username, Password).'
+    );
+  }
+
+  return parsed;
+}
+
+export function downloadTeacherTemplate(): void {
+  const rows = [
+    {
+      'Teacher Name': 'Prof. Kamran Ali',
+      Subject: 'Physics',
+      Part: 'Part 1',
+      Class: 'FSC Pre Engg',
+      Section: 'Boys',
+      'Max Marks': 50,
+      Username: '',
+      Password: '',
+    },
+    {
+      'Teacher Name': 'Ms. Nadia Saleem',
+      Subject: 'Biology',
+      Part: 'Part 1',
+      Class: 'FSC Pre Medical',
+      Section: 'Girls',
+      'Max Marks': 50,
+      Username: '',
+      Password: '',
+    },
+    {
+      'Teacher Name': 'Mr. Usman Tariq',
+      Subject: 'Computer Science',
+      Part: 'Part 2',
+      Class: 'ICS Jinnah',
+      Section: 'Boys',
+      'Max Marks': 75,
+      Username: '',
+      Password: '',
+    },
+  ];
+  const ws = XLSX.utils.json_to_sheet(rows);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Teachers');
+  XLSX.writeFile(wb, 'teachers_upload_template.xlsx');
+}
+
+export function exportTeacherCredentialsExcel(
+  teachers: ParsedTeacherRow[],
+  institutionName?: string
+): void {
+  const rows = teachers.map((t) => ({
+    'Teacher Name': t.full_name,
+    Subject: t.assigned_subject,
+    'Default Class': t.assigned_class,
+    'Login Username (Teacher ID)': t.teacher_code,
+    Password: t.password,
+    'Default Total Marks': t.max_marks,
+  }));
+  const ws = XLSX.utils.json_to_sheet(rows);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Teacher Logins');
+  const tag = (institutionName || 'college')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .slice(0, 30);
+  XLSX.writeFile(wb, `${tag}_teacher_credentials.xlsx`);
+}
+

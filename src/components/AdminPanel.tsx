@@ -26,7 +26,9 @@ import {
   Calendar,
   UserPlus,
   AlertTriangle,
+  GraduationCap,
 } from 'lucide-react';
+import { TeachersManagerTab } from './TeachersManagerTab';
 import type {
   AdminUser,
   AppDatabaseState,
@@ -65,7 +67,7 @@ import {
 import { ResultStatusBadge, SubmissionStatusBadge } from './StatusBadge';
 import { PrintableReport } from './PrintableReport';
 
-type AdminTab = 'dashboard' | 'master' | 'students' | 'settings';
+type AdminTab = 'dashboard' | 'master' | 'students' | 'teachers' | 'settings';
 
 interface AdminPanelProps {
   mode: DataSourceMode;
@@ -439,6 +441,7 @@ export function AdminPanel({
     { id: 'dashboard', label: 'Submissions', icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: 'master', label: 'Master Marks', icon: <Table2 className="h-4 w-4" /> },
     { id: 'students', label: 'Students & CSV', icon: <Users className="h-4 w-4" /> },
+    { id: 'teachers', label: 'Teachers & Excel', icon: <GraduationCap className="h-4 w-4" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="h-4 w-4" /> },
   ];
 
@@ -784,9 +787,18 @@ export function AdminPanel({
 
               {/* Registered Teachers Directory */}
               <div className="pt-2 space-y-2.5">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Registered Teacher Accounts ({db.teachers.length})
-                </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Registered Teacher Accounts ({db.teachers.length})
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setTab('teachers')}
+                    className="text-xs font-bold text-blue-700 hover:underline cursor-pointer"
+                  >
+                    Manage / Remove / Excel Upload →
+                  </button>
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                   {db.teachers.map((t: Teacher) => (
                     <div
@@ -1209,7 +1221,18 @@ export function AdminPanel({
             </section>
           )}
 
-          {/* ================= TAB 4: SETTINGS ================= */}
+          {/* ================= TAB 4: TEACHERS & BULK EXCEL ================= */}
+          {tab === 'teachers' && (
+            <TeachersManagerTab
+              mode={mode}
+              db={db}
+              onDataUpdated={onDataUpdated}
+              onOpenAddTeacher={() => setAddTeacherOpen(true)}
+              onNotify={onNotify}
+            />
+          )}
+
+          {/* ================= TAB 5: SETTINGS ================= */}
           {tab === 'settings' && (
             <section className="max-w-2xl space-y-4 animate-fade-up">
               <form
