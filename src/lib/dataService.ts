@@ -6,6 +6,7 @@ import {
   resetDemoState,
   saveDemoState,
 } from './demoData';
+import { formatClassName, getTodayISO, parseClassName } from './college';
 import type {
   AdminUser,
   AppDatabaseState,
@@ -15,6 +16,7 @@ import type {
   Student,
   Submission,
   Teacher,
+  TeacherTestSelection,
 } from '../types';
 
 function makeId(prefix: string): string {
@@ -77,22 +79,82 @@ export async function fetchAllData(mode: DataSourceMode): Promise<AppDatabaseSta
 
   const settings: ExamSettings = settingsRes.data || {
     id: 1,
-    institution_name: 'Horizon Model High School',
-    exam_title: 'Annual Term Examination 2026',
+    institution_name: 'Aspire College',
+    exam_title: 'College Test & Exam Portal',
     academic_year: '2026–2027',
-    default_max_marks: 100,
-    default_passing_marks: 33,
+    default_max_marks: 50,
+    default_passing_marks: 17,
   };
+
+  const rawSubs = (submissionsRes.data || []) as Record<string, unknown>[];
+  const rawStudents = (studentsRes.data || []) as Record<string, unknown>[];
+  const supportsCollegeFields =
+    rawSubs.length === 0
+      ? rawStudents.length === 0
+        ? true
+        : 'part' in rawStudents[0]
+      : 'test_date' in rawSubs[0];
+
+  const students: Student[] = rawStudents.map((s) => {
+    const className = String(s.class_name || '');
+    const parsed = parseClassName(className);
+    return {
+      id: String(s.id),
+      roll_number: String(s.roll_number),
+      full_name: String(s.full_name),
+      father_name: String(s.father_name || ''),
+      class_name: className,
+      part: String(s.part || parsed.part || ''),
+      program: String(s.program || parsed.program || ''),
+      section: String(s.section || parsed.section || ''),
+      created_at: s.created_at ? String(s.created_at) : undefined,
+    };
+  });
+
+  const submissions: Submission[] = rawSubs.map((sub) => ({
+    id: String(sub.id),
+    teacher_id: String(sub.teacher_id),
+    class_name: String(sub.class_name),
+    subject_name: String(sub.subject_name),
+    test_date: sub.test_date ? String(sub.test_date) : getTodayISO(),
+    max_marks: Number(sub.max_marks || 100),
+    passing_marks:
+      sub.passing_marks !== undefined && sub.passing_marks !== null
+        ? Number(sub.passing_marks)
+        : Math.ceil(Number(sub.max_marks || 100) * 0.33),
+    status: (sub.status as Submission['status']) || 'draft',
+    submitted_at: sub.submitted_at ? String(sub.submitted_at) : null,
+    unlocked_at: sub.unlocked_at ? String(sub.unlocked_at) : null,
+    unlocked_by: sub.unlocked_by ? String(sub.unlocked_by) : null,
+    admin_note: sub.admin_note ? String(sub.admin_note) : '',
+    updated_at: sub.updated_at ? String(sub.updated_at) : undefined,
+  }));
+
+  const marks: MarkRecord[] = ((marksRes.data || []) as Record<string, unknown>[]).map((m) => ({
+    id: String(m.id),
+    submission_id: m.submission_id ? String(m.submission_id) : null,
+    student_id: String(m.student_id),
+    teacher_id: String(m.teacher_id),
+    class_name: String(m.class_name),
+    subject_name: String(m.subject_name),
+    test_date: m.test_date ? String(m.test_date) : getTodayISO(),
+    obtained_marks:
+      m.obtained_marks === null || m.obtained_marks === undefined
+        ? null
+        : Number(m.obtained_marks),
+    max_marks: Number(m.max_marks || 100),
+    is_absent: Boolean(m.is_absent),
+    remarks: m.remarks ? String(m.remarks) : '',
+    updated_at: m.updated_at ? String(m.updated_at) : undefined,
+  }));
 
   return {
     settings,
     teachers: (teachersRes.data || []) as Teacher[],
-    students: (studentsRes.data || []) as Student[],
-    submissions: (submissionsRes.data || []) as Submission[],
-    marks: (marksRes.data || []).map((m) => ({
-      ...m,
-      obtained_marks: m.obtained_marks === null ? null : Number(m.obtained_marks),
-    })) as MarkRecord[],
+    students,
+    submissions,
+    marks,
+    supportsCollegeFields,
   };
 }
 
@@ -102,7 +164,7 @@ export function subscribeToRealtimeChanges(
 ): () => void {
   if (mode !== 'supabase') {
     const handler = (e: StorageEvent) => {
-      if (e.key === 'exam_office_demo_db_v1') onChange();
+      if (e.key === 'exam_office_demo_db_v2') onChange();
     };
     window.addEventListener('storage', handler);
     return () => window.removeEventListener('storage', handler);
@@ -147,7 +209,7 @@ export async function loginTeacher(
   );
   const expected = DEMO_TEACHER_PASSWORDS[cleanCode] || 'pass123';
   if (!teacher || password !== expected) {
-    throw new Error('Invalid Teacher ID or Password. (Demo password: pass123)');
+    throw new Error('Invalid Teacher ID or Password.');
   }
   return teacher;
 }
@@ -176,7 +238,7 @@ export async function loginAdmin(
     cleanUser !== DEMO_ADMIN_CREDENTIAL.username ||
     password !== DEMO_ADMIN_CREDENTIAL.password
   ) {
-    throw new Error('Invalid Admin credentials. (Demo: admin / admin123)');
+    throw new Error('Invalid Admin credentials.');
   }
 
   return {
@@ -196,49 +258,64 @@ export interface MarkEntryPayload {
 export async function saveTeacherSubmission(
   mode: DataSourceMode,
   teacher: Teacher,
+  selection: TeacherTestSelection,
   entries: MarkEntryPayload[],
   targetStatus: 'draft' | 'submitted'
 ): Promise<AppDatabaseState> {
   const now = new Date().toISOString();
 
   if (mode === 'supabase') {
-    // 1. Upsert submission record
-    const subPayload = {
+    // Try saving with test_date + passing_marks (requires migration_college.sql)
+    let subPayload: Record<string, unknown> = {
       teacher_id: teacher.id,
-      class_name: teacher.assigned_class,
-      subject_name: teacher.assigned_subject,
-      max_marks: teacher.max_marks,
+      class_name: selection.class_name,
+      subject_name: selection.subject_name,
+      test_date: selection.test_date,
+      max_marks: selection.total_marks,
+      passing_marks: selection.passing_marks,
       status: targetStatus,
       submitted_at: targetStatus === 'submitted' ? now : null,
       updated_at: now,
     };
 
-    const { data: subRow, error: subErr } = await supabase
+    let { data: subRow, error: subErr } = await supabase
       .from('submissions')
-      .upsert(subPayload, { onConflict: 'teacher_id,class_name,subject_name' })
+      .upsert(subPayload, {
+        onConflict: 'teacher_id,class_name,subject_name,test_date',
+      })
       .select()
       .single();
 
+    if (
+      subErr &&
+      (subErr.message.includes('test_date') ||
+        subErr.message.includes('no unique or exclusion constraint'))
+    ) {
+      throw new Error(
+        'Database upgrade needed: please run supabase/migration_college.sql in Supabase SQL Editor once to enable Part 1/2, Section & Test Date saving.'
+      );
+    }
+
     if (subErr) throw new Error(subErr.message);
 
-    // 2. Upsert marks rows
     if (entries.length > 0) {
       const marksRows = entries.map((e) => ({
         submission_id: subRow.id,
         student_id: e.student_id,
         teacher_id: teacher.id,
-        class_name: teacher.assigned_class,
-        subject_name: teacher.assigned_subject,
+        class_name: selection.class_name,
+        subject_name: selection.subject_name,
+        test_date: selection.test_date,
         obtained_marks: e.is_absent ? null : e.obtained_marks,
-        max_marks: teacher.max_marks,
+        max_marks: selection.total_marks,
         is_absent: e.is_absent,
         remarks: e.remarks || '',
         updated_at: now,
       }));
 
-      const { error: marksErr } = await supabase
-        .from('marks')
-        .upsert(marksRows, { onConflict: 'student_id,class_name,subject_name' });
+      const { error: marksErr } = await supabase.from('marks').upsert(marksRows, {
+        onConflict: 'student_id,class_name,subject_name,test_date',
+      });
 
       if (marksErr) throw new Error(marksErr.message);
     }
@@ -251,17 +328,20 @@ export async function saveTeacherSubmission(
   let sub = db.submissions.find(
     (s) =>
       s.teacher_id === teacher.id &&
-      s.class_name === teacher.assigned_class &&
-      s.subject_name === teacher.assigned_subject
+      s.class_name === selection.class_name &&
+      s.subject_name === selection.subject_name &&
+      (s.test_date || getTodayISO()) === selection.test_date
   );
 
   if (!sub) {
     sub = {
       id: makeId('sub'),
       teacher_id: teacher.id,
-      class_name: teacher.assigned_class,
-      subject_name: teacher.assigned_subject,
-      max_marks: teacher.max_marks,
+      class_name: selection.class_name,
+      subject_name: selection.subject_name,
+      test_date: selection.test_date,
+      max_marks: selection.total_marks,
+      passing_marks: selection.passing_marks,
       status: targetStatus,
       submitted_at: targetStatus === 'submitted' ? now : null,
       unlocked_at: null,
@@ -272,25 +352,25 @@ export async function saveTeacherSubmission(
     db.submissions.push(sub);
   } else {
     sub.status = targetStatus;
-    sub.max_marks = teacher.max_marks;
+    sub.max_marks = selection.total_marks;
+    sub.passing_marks = selection.passing_marks;
     sub.updated_at = now;
-    if (targetStatus === 'submitted') {
-      sub.submitted_at = now;
-    }
+    if (targetStatus === 'submitted') sub.submitted_at = now;
   }
 
   for (const entry of entries) {
     const existing = db.marks.find(
       (m) =>
         m.student_id === entry.student_id &&
-        m.class_name === teacher.assigned_class &&
-        m.subject_name === teacher.assigned_subject
+        m.class_name === selection.class_name &&
+        m.subject_name === selection.subject_name &&
+        (m.test_date || getTodayISO()) === selection.test_date
     );
     if (existing) {
       existing.submission_id = sub.id;
       existing.obtained_marks = entry.is_absent ? null : entry.obtained_marks;
       existing.is_absent = entry.is_absent;
-      existing.max_marks = teacher.max_marks;
+      existing.max_marks = selection.total_marks;
       existing.remarks = entry.remarks || '';
       existing.updated_at = now;
     } else {
@@ -299,10 +379,11 @@ export async function saveTeacherSubmission(
         submission_id: sub.id,
         student_id: entry.student_id,
         teacher_id: teacher.id,
-        class_name: teacher.assigned_class,
-        subject_name: teacher.assigned_subject,
+        class_name: selection.class_name,
+        subject_name: selection.subject_name,
+        test_date: selection.test_date,
         obtained_marks: entry.is_absent ? null : entry.obtained_marks,
-        max_marks: teacher.max_marks,
+        max_marks: selection.total_marks,
         is_absent: entry.is_absent,
         remarks: entry.remarks || '',
         updated_at: now,
@@ -316,7 +397,14 @@ export async function saveTeacherSubmission(
 
 export async function toggleSubmissionLock(
   mode: DataSourceMode,
-  teacher: Teacher,
+  submissionTarget: {
+    teacher_id: string;
+    class_name: string;
+    subject_name: string;
+    test_date: string;
+    max_marks: number;
+    passing_marks?: number;
+  },
   unlock: boolean,
   adminName: string,
   note?: string
@@ -327,10 +415,14 @@ export async function toggleSubmissionLock(
   if (mode === 'supabase') {
     const { error } = await supabase.from('submissions').upsert(
       {
-        teacher_id: teacher.id,
-        class_name: teacher.assigned_class,
-        subject_name: teacher.assigned_subject,
-        max_marks: teacher.max_marks,
+        teacher_id: submissionTarget.teacher_id,
+        class_name: submissionTarget.class_name,
+        subject_name: submissionTarget.subject_name,
+        test_date: submissionTarget.test_date,
+        max_marks: submissionTarget.max_marks,
+        passing_marks:
+          submissionTarget.passing_marks ??
+          Math.ceil(submissionTarget.max_marks * 0.33),
         status: nextStatus,
         submitted_at: unlock ? null : now,
         unlocked_at: unlock ? now : null,
@@ -338,7 +430,7 @@ export async function toggleSubmissionLock(
         admin_note: note ?? '',
         updated_at: now,
       },
-      { onConflict: 'teacher_id,class_name,subject_name' }
+      { onConflict: 'teacher_id,class_name,subject_name,test_date' }
     );
     if (error) throw new Error(error.message);
     return fetchAllData(mode);
@@ -347,18 +439,23 @@ export async function toggleSubmissionLock(
   const db = loadDemoState();
   let sub = db.submissions.find(
     (s) =>
-      s.teacher_id === teacher.id &&
-      s.class_name === teacher.assigned_class &&
-      s.subject_name === teacher.assigned_subject
+      s.teacher_id === submissionTarget.teacher_id &&
+      s.class_name === submissionTarget.class_name &&
+      s.subject_name === submissionTarget.subject_name &&
+      (s.test_date || getTodayISO()) === submissionTarget.test_date
   );
 
   if (!sub) {
     sub = {
       id: makeId('sub'),
-      teacher_id: teacher.id,
-      class_name: teacher.assigned_class,
-      subject_name: teacher.assigned_subject,
-      max_marks: teacher.max_marks,
+      teacher_id: submissionTarget.teacher_id,
+      class_name: submissionTarget.class_name,
+      subject_name: submissionTarget.subject_name,
+      test_date: submissionTarget.test_date,
+      max_marks: submissionTarget.max_marks,
+      passing_marks:
+        submissionTarget.passing_marks ??
+        Math.ceil(submissionTarget.max_marks * 0.33),
       status: nextStatus,
       submitted_at: unlock ? null : now,
       unlocked_at: unlock ? now : null,
@@ -385,7 +482,14 @@ export async function toggleSubmissionLock(
 
 export async function adminUpdateMark(
   mode: DataSourceMode,
-  teacher: Teacher,
+  target: {
+    teacher_id: string;
+    class_name: string;
+    subject_name: string;
+    test_date: string;
+    max_marks: number;
+    passing_marks?: number;
+  },
   studentId: string,
   obtainedMarks: number | null,
   isAbsent: boolean,
@@ -394,13 +498,13 @@ export async function adminUpdateMark(
   const now = new Date().toISOString();
 
   if (mode === 'supabase') {
-    // Ensure a submission row exists
     const { data: existingSub } = await supabase
       .from('submissions')
       .select('id')
-      .eq('teacher_id', teacher.id)
-      .eq('class_name', teacher.assigned_class)
-      .eq('subject_name', teacher.assigned_subject)
+      .eq('teacher_id', target.teacher_id)
+      .eq('class_name', target.class_name)
+      .eq('subject_name', target.subject_name)
+      .eq('test_date', target.test_date)
       .maybeSingle();
 
     let subId = existingSub?.id as string | undefined;
@@ -408,10 +512,12 @@ export async function adminUpdateMark(
       const { data: newSub, error: subErr } = await supabase
         .from('submissions')
         .insert({
-          teacher_id: teacher.id,
-          class_name: teacher.assigned_class,
-          subject_name: teacher.assigned_subject,
-          max_marks: teacher.max_marks,
+          teacher_id: target.teacher_id,
+          class_name: target.class_name,
+          subject_name: target.subject_name,
+          test_date: target.test_date,
+          max_marks: target.max_marks,
+          passing_marks: target.passing_marks ?? Math.ceil(target.max_marks * 0.33),
           status: 'draft',
           updated_at: now,
         })
@@ -425,16 +531,17 @@ export async function adminUpdateMark(
       {
         submission_id: subId,
         student_id: studentId,
-        teacher_id: teacher.id,
-        class_name: teacher.assigned_class,
-        subject_name: teacher.assigned_subject,
+        teacher_id: target.teacher_id,
+        class_name: target.class_name,
+        subject_name: target.subject_name,
+        test_date: target.test_date,
         obtained_marks: isAbsent ? null : obtainedMarks,
-        max_marks: teacher.max_marks,
+        max_marks: target.max_marks,
         is_absent: isAbsent,
         remarks,
         updated_at: now,
       },
-      { onConflict: 'student_id,class_name,subject_name' }
+      { onConflict: 'student_id,class_name,subject_name,test_date' }
     );
     if (error) throw new Error(error.message);
     return fetchAllData(mode);
@@ -443,17 +550,20 @@ export async function adminUpdateMark(
   const db = loadDemoState();
   let sub = db.submissions.find(
     (s) =>
-      s.teacher_id === teacher.id &&
-      s.class_name === teacher.assigned_class &&
-      s.subject_name === teacher.assigned_subject
+      s.teacher_id === target.teacher_id &&
+      s.class_name === target.class_name &&
+      s.subject_name === target.subject_name &&
+      (s.test_date || getTodayISO()) === target.test_date
   );
   if (!sub) {
     sub = {
       id: makeId('sub'),
-      teacher_id: teacher.id,
-      class_name: teacher.assigned_class,
-      subject_name: teacher.assigned_subject,
-      max_marks: teacher.max_marks,
+      teacher_id: target.teacher_id,
+      class_name: target.class_name,
+      subject_name: target.subject_name,
+      test_date: target.test_date,
+      max_marks: target.max_marks,
+      passing_marks: target.passing_marks ?? Math.ceil(target.max_marks * 0.33),
       status: 'draft',
       submitted_at: null,
       unlocked_at: null,
@@ -467,13 +577,15 @@ export async function adminUpdateMark(
   const existing = db.marks.find(
     (m) =>
       m.student_id === studentId &&
-      m.class_name === teacher.assigned_class &&
-      m.subject_name === teacher.assigned_subject
+      m.class_name === target.class_name &&
+      m.subject_name === target.subject_name &&
+      (m.test_date || getTodayISO()) === target.test_date
   );
 
   if (existing) {
     existing.obtained_marks = isAbsent ? null : obtainedMarks;
     existing.is_absent = isAbsent;
+    existing.max_marks = target.max_marks;
     existing.remarks = remarks;
     existing.updated_at = now;
   } else {
@@ -481,11 +593,12 @@ export async function adminUpdateMark(
       id: makeId('m'),
       submission_id: sub.id,
       student_id: studentId,
-      teacher_id: teacher.id,
-      class_name: teacher.assigned_class,
-      subject_name: teacher.assigned_subject,
+      teacher_id: target.teacher_id,
+      class_name: target.class_name,
+      subject_name: target.subject_name,
+      test_date: target.test_date,
       obtained_marks: isAbsent ? null : obtainedMarks,
-      max_marks: teacher.max_marks,
+      max_marks: target.max_marks,
       is_absent: isAbsent,
       remarks,
       updated_at: now,
@@ -496,29 +609,47 @@ export async function adminUpdateMark(
   return db;
 }
 
+export interface StudentImportInput {
+  roll_number: string;
+  full_name: string;
+  father_name?: string;
+  part: string;
+  program: string;
+  section: string;
+  class_name?: string;
+}
+
 export async function importStudentsBulk(
   mode: DataSourceMode,
-  rows: Array<{
-    roll_number: string;
-    full_name: string;
-    father_name?: string;
-    class_name: string;
-  }>
+  rows: StudentImportInput[]
 ): Promise<{ insertedOrUpdated: number; state: AppDatabaseState }> {
   const cleanRows = rows
-    .map((r) => ({
-      roll_number: r.roll_number.trim(),
-      full_name: r.full_name.trim(),
-      father_name: (r.father_name || '').trim(),
-      class_name: r.class_name.trim(),
-    }))
+    .map((r) => {
+      const part = r.part.trim();
+      const program = r.program.trim();
+      const section = r.section.trim();
+      const class_name =
+        part && program && section
+          ? formatClassName(part, program, section)
+          : (r.class_name || '').trim();
+      return {
+        roll_number: r.roll_number.trim(),
+        full_name: r.full_name.trim(),
+        father_name: (r.father_name || '').trim(),
+        part,
+        program,
+        section,
+        class_name,
+      };
+    })
     .filter((r) => r.roll_number && r.full_name && r.class_name);
 
   if (cleanRows.length === 0) {
-    throw new Error('No valid student rows found. Ensure Roll Number, Name, and Class are filled.');
+    throw new Error(
+      'No valid student rows found. Include Roll Number, Student Name, Part, Class, and Section.'
+    );
   }
 
-  // Deduplicate by roll_number keeping last
   const dedupMap = new Map<string, (typeof cleanRows)[number]>();
   for (const r of cleanRows) {
     dedupMap.set(r.roll_number.toUpperCase(), r);
@@ -526,9 +657,24 @@ export async function importStudentsBulk(
   const uniqueRows = Array.from(dedupMap.values());
 
   if (mode === 'supabase') {
-    const { error } = await supabase
+    let { error } = await supabase
       .from('students')
       .upsert(uniqueRows, { onConflict: 'roll_number' });
+
+    // Graceful fallback if part/program/section columns aren't migrated yet
+    if (error && (error.message.includes('part') || error.message.includes('program') || error.message.includes('section'))) {
+      const fallbackRows = uniqueRows.map(({ roll_number, full_name, father_name, class_name }) => ({
+        roll_number,
+        full_name,
+        father_name,
+        class_name,
+      }));
+      const retry = await supabase
+        .from('students')
+        .upsert(fallbackRows, { onConflict: 'roll_number' });
+      error = retry.error;
+    }
+
     if (error) throw new Error(error.message);
     const state = await fetchAllData(mode);
     return { insertedOrUpdated: uniqueRows.length, state };
@@ -543,13 +689,13 @@ export async function importStudentsBulk(
       existing.full_name = row.full_name;
       existing.father_name = row.father_name;
       existing.class_name = row.class_name;
+      existing.part = row.part;
+      existing.program = row.program;
+      existing.section = row.section;
     } else {
       db.students.push({
         id: makeId('stu'),
-        roll_number: row.roll_number,
-        full_name: row.full_name,
-        father_name: row.father_name,
-        class_name: row.class_name,
+        ...row,
       });
     }
   }

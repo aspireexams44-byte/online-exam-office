@@ -1,16 +1,14 @@
 import type { AppDatabaseState } from '../types';
-import { buildMasterResults } from '../lib/spreadsheet';
+import { buildMasterResults, type MasterFilterOptions } from '../lib/spreadsheet';
+import { formatDisplayDate } from '../lib/college';
 
 interface PrintableReportProps {
   db: AppDatabaseState;
-  classFilter: string;
+  filters: MasterFilterOptions;
 }
 
-export function PrintableReport({ db, classFilter }: PrintableReportProps) {
-  const { rows } = buildMasterResults(db, classFilter);
-  const subjectNames = Array.from(
-    new Set(rows.flatMap((r) => r.subjects.map((s) => s.subject_name)))
-  );
+export function PrintableReport({ db, filters }: PrintableReportProps) {
+  const { rows, columns } = buildMasterResults(db, filters);
 
   const passedCount = rows.filter((r) => r.result_status === 'Pass').length;
   const failedCount = rows.filter((r) => r.result_status === 'Fail').length;
@@ -21,9 +19,17 @@ export function PrintableReport({ db, classFilter }: PrintableReportProps) {
       ? (rows.reduce((sum, r) => sum + r.percentage, 0) / rows.length).toFixed(1)
       : '0.0';
 
+  const filterSummary = [
+    filters.partFilter && filters.partFilter !== 'ALL' ? filters.partFilter : 'All Parts',
+    filters.programFilter && filters.programFilter !== 'ALL' ? filters.programFilter : 'All Classes',
+    filters.sectionFilter && filters.sectionFilter !== 'ALL' ? filters.sectionFilter : 'Boys & Girls',
+    filters.dateFilter && filters.dateFilter !== 'ALL'
+      ? formatDisplayDate(filters.dateFilter)
+      : 'All Dates',
+  ].join(' · ');
+
   return (
     <div className="print-only print-card">
-      {/* Official Gazette Header */}
       <div className="border-b-2 border-slate-900 pb-4 mb-5 flex items-end justify-between">
         <div>
           <p className="text-xs uppercase tracking-widest text-slate-600 font-semibold">
@@ -38,8 +44,7 @@ export function PrintableReport({ db, classFilter }: PrintableReportProps) {
         </div>
         <div className="text-right text-xs text-slate-700 space-y-0.5">
           <p>
-            <strong>Class Filter:</strong>{' '}
-            {classFilter === 'ALL' ? 'All Classes' : classFilter}
+            <strong>Filter:</strong> {filterSummary}
           </p>
           <p>
             <strong>Generated:</strong> {new Date().toLocaleString()}
@@ -50,7 +55,6 @@ export function PrintableReport({ db, classFilter }: PrintableReportProps) {
         </div>
       </div>
 
-      {/* Summary Bar */}
       <div className="grid grid-cols-5 gap-3 mb-5 text-center text-xs">
         <div className="border border-slate-400 rounded p-2">
           <div className="text-base font-bold">{rows.length}</div>
@@ -70,20 +74,19 @@ export function PrintableReport({ db, classFilter }: PrintableReportProps) {
         </div>
         <div className="border border-slate-400 rounded p-2">
           <div className="text-base font-bold">{avgPct}%</div>
-          <div className="uppercase text-slate-600">Class Avg</div>
+          <div className="uppercase text-slate-600">Avg %</div>
         </div>
       </div>
 
-      {/* Master Gazette Table */}
       <table className="print-table">
         <thead>
           <tr>
             <th className="text-left">Roll No</th>
             <th className="text-left">Student Name</th>
-            <th className="text-left">Class</th>
-            {subjectNames.map((name) => (
-              <th key={name} className="text-center">
-                {name}
+            <th className="text-left">Part / Class / Section</th>
+            {columns.map((col) => (
+              <th key={col.key} className="text-center">
+                {col.label}
               </th>
             ))}
             <th className="text-center">Total</th>
@@ -102,18 +105,20 @@ export function PrintableReport({ db, classFilter }: PrintableReportProps) {
                   <div className="text-[10px] text-slate-600">{r.father_name}</div>
                 )}
               </td>
-              <td>{r.class_name}</td>
-              {subjectNames.map((name) => {
-                const sub = r.subjects.find((s) => s.subject_name === name);
+              <td>
+                {r.part} · {r.program} ({r.section})
+              </td>
+              {columns.map((col) => {
+                const c = r.cells[col.key];
                 return (
-                  <td key={name} className="text-center tabular-nums">
-                    {!sub
+                  <td key={col.key} className="text-center tabular-nums">
+                    {!c
                       ? '—'
-                      : sub.is_absent
+                      : c.is_absent
                       ? 'ABS'
-                      : sub.obtained_marks === null
+                      : c.obtained_marks === null
                       ? '—'
-                      : `${sub.obtained_marks}/${sub.max_marks}`}
+                      : `${c.obtained_marks}/${c.max_marks}`}
                   </td>
                 );
               })}
@@ -128,7 +133,6 @@ export function PrintableReport({ db, classFilter }: PrintableReportProps) {
         </tbody>
       </table>
 
-      {/* Official Signature Footer */}
       <div className="mt-12 grid grid-cols-3 gap-12 text-center text-xs print-break-inside-avoid">
         <div>
           <div className="border-t border-slate-800 pt-1.5 font-semibold">

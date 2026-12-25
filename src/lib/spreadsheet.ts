@@ -1,11 +1,30 @@
 import * as XLSX from 'xlsx';
 import type { AppDatabaseState, ExamSettings } from '../types';
+import {
+  formatClassName,
+  formatDisplayDate,
+  getTodayISO,
+  normalizePart,
+  normalizeProgram,
+  normalizeSection,
+  parseClassName,
+} from './college';
 
 export interface ParsedStudentRow {
   roll_number: string;
   full_name: string;
   father_name: string;
+  part: string;
+  program: string;
+  section: string;
   class_name: string;
+}
+
+export interface MasterFilterOptions {
+  partFilter?: string;
+  programFilter?: string;
+  sectionFilter?: string;
+  dateFilter?: string;
 }
 
 function normalizeHeader(h: string): string {
@@ -16,12 +35,10 @@ function normalizeHeader(h: string): string {
 }
 
 /**
- * Parses a CSV, XLS, or XLSX file into structured student rows.
- * Accepts flexible header names like:
- * - Roll Number, roll_no, roll, reg_no, id
- * - Name, Student Name, full_name
- * - Father Name, Guardian, parent_name
- * - Class, Grade, class_name, Section
+ * Parses a CSV, XLS, or XLSX file into structured college student rows.
+ * Accepts either:
+ *  - Separate columns: Roll Number, Student Name, Father Name, Part, Class/Program, Section (Boys/Girls)
+ *  - OR combined Class column like "Part 1 - FSC Pre Engg (Boys)"
  */
 export async function parseStudentSpreadsheet(
   file: File
@@ -44,52 +61,63 @@ export async function parseStudentSpreadsheet(
   const parsed: ParsedStudentRow[] = [];
 
   for (const rawRow of jsonRows) {
-    const normalized: Record<string, string> = {};
+    const n: Record<string, string> = {};
     for (const [k, v] of Object.entries(rawRow)) {
-      normalized[normalizeHeader(k)] = String(v ?? '').trim();
+      n[normalizeHeader(k)] = String(v ?? '').trim();
     }
 
     const roll =
-      normalized.roll_number ||
-      normalized.roll_no ||
-      normalized.roll ||
-      normalized.rollnumber ||
-      normalized.reg_no ||
-      normalized.student_id ||
+      n.roll_number ||
+      n.roll_no ||
+      n.roll ||
+      n.rollnumber ||
+      n.reg_no ||
+      n.student_id ||
       '';
     const name =
-      normalized.full_name ||
-      normalized.student_name ||
-      normalized.name ||
-      normalized.fullname ||
-      '';
+      n.full_name || n.student_name || n.name || n.fullname || '';
     const father =
-      normalized.father_name ||
-      normalized.father ||
-      normalized.guardian_name ||
-      normalized.guardian ||
-      normalized.parent_name ||
-      '';
-    const cls =
-      normalized.class_name ||
-      normalized.class ||
-      normalized.grade ||
-      normalized.class_section ||
+      n.father_name ||
+      n.father ||
+      n.guardian_name ||
+      n.guardian ||
+      n.parent_name ||
       '';
 
-    if (roll && name && cls) {
+    const rawClass = n.class_name || n.class || n.program || n.group || '';
+    const parsedCombined = parseClassName(rawClass);
+
+    const part =
+      normalizePart(n.part || n.year || parsedCombined.part) || '';
+    const program =
+      normalizeProgram(n.program || n.group || n.class || parsedCombined.program) ||
+      parsedCombined.program ||
+      rawClass;
+    const section =
+      normalizeSection(n.section || n.wing || n.gender || parsedCombined.section) ||
+      '';
+
+    const className =
+      part && program && section
+        ? formatClassName(part, program, section)
+        : rawClass;
+
+    if (roll && name && className) {
       parsed.push({
         roll_number: roll,
         full_name: name,
         father_name: father,
-        class_name: cls,
+        part: part || 'Part 1',
+        program: program || className,
+        section: section || 'Boys',
+        class_name: className,
       });
     }
   }
 
   if (parsed.length === 0) {
     throw new Error(
-      'Could not find matching columns. Please include headers: Roll Number, Student Name, Class (and optional Father Name).'
+      'Could not find matching columns. Include: Roll Number, Student Name, Part (Part 1/2), Class (FSC Pre Engg, ICS Jinnah, etc.), Section (Boys/Girls).'
     );
   }
 
@@ -99,28 +127,58 @@ export async function parseStudentSpreadsheet(
 export function downloadStudentTemplate(): void {
   const rows = [
     {
-      'Roll Number': '10A-11',
-      'Student Name': 'Ayesha Noor',
-      'Father Name': 'Imran Noor',
-      Class: 'Grade 10-A',
+      'Roll Number': 'P1-PE-B-101',
+      'Student Name': 'Ali Hamza',
+      'Father Name': 'Imran Ahmed',
+      Part: 'Part 1',
+      Class: 'FSC Pre Engg',
+      Section: 'Boys',
     },
     {
-      'Roll Number': '10A-12',
+      'Roll Number': 'P1-PM-G-101',
+      'Student Name': 'Ayesha Noor',
+      'Father Name': 'Tariq Mahmood',
+      Part: 'Part 1',
+      Class: 'FSC Pre Medical',
+      Section: 'Girls',
+    },
+    {
+      'Roll Number': 'P2-IJ-B-201',
       'Student Name': 'Hassan Raza',
       'Father Name': 'Ali Raza',
-      Class: 'Grade 10-A',
+      Part: 'Part 2',
+      Class: 'ICS Jinnah',
+      Section: 'Boys',
     },
     {
-      'Roll Number': '9B-07',
+      'Roll Number': 'P2-IQ-G-201',
       'Student Name': 'Zoya Malik',
-      'Father Name': 'Tariq Malik',
-      Class: 'Grade 9-B',
+      'Father Name': 'Sajid Malik',
+      Part: 'Part 2',
+      Class: 'ICS Iqbal',
+      Section: 'Girls',
+    },
+    {
+      'Roll Number': 'P1-FA-G-101',
+      'Student Name': 'Sana Bibi',
+      'Father Name': 'Akram Khan',
+      Part: 'Part 1',
+      Class: 'FA IT',
+      Section: 'Girls',
+    },
+    {
+      'Roll Number': 'P2-IC-B-201',
+      'Student Name': 'Bilal Qureshi',
+      'Father Name': 'Rashid Qureshi',
+      Part: 'Part 2',
+      Class: 'ICOM',
+      Section: 'Boys',
     },
   ];
   const ws = XLSX.utils.json_to_sheet(rows);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Students');
-  XLSX.writeFile(wb, 'student_upload_template.xlsx');
+  XLSX.writeFile(wb, 'college_student_upload_template.xlsx');
 }
 
 export function calculateGrade(percentage: number): {
@@ -137,21 +195,38 @@ export function calculateGrade(percentage: number): {
   return { grade: 'F', label: 'Fail', isPass: false };
 }
 
+export interface MasterSubjectColumn {
+  key: string; // `${subject_name}__${test_date}`
+  subject_name: string;
+  test_date: string;
+  max_marks: number;
+  class_name: string;
+  teacher_id: string;
+  label: string;
+}
+
 export interface MasterStudentRow {
   student_id: string;
   roll_number: string;
   full_name: string;
   father_name: string;
   class_name: string;
-  subjects: Array<{
-    subject_name: string;
-    teacher_id: string;
-    max_marks: number;
-    obtained_marks: number | null;
-    is_absent: boolean;
-    passing_marks: number;
-    submission_status: 'pending' | 'draft' | 'submitted' | 'unlocked';
-  }>;
+  part: string;
+  program: string;
+  section: string;
+  cells: Record<
+    string,
+    {
+      subject_name: string;
+      test_date: string;
+      teacher_id: string;
+      max_marks: number;
+      passing_marks: number;
+      obtained_marks: number | null;
+      is_absent: boolean;
+      submission_status: 'pending' | 'draft' | 'submitted' | 'unlocked';
+    }
+  >;
   total_obtained: number;
   total_max: number;
   percentage: number;
@@ -161,95 +236,162 @@ export interface MasterStudentRow {
 
 export function buildMasterResults(
   db: AppDatabaseState,
-  classFilter?: string
+  filters: MasterFilterOptions = {}
 ): {
   rows: MasterStudentRow[];
-  subjects: Array<{ class_name: string; subject_name: string; max_marks: number; passing_marks: number; teacher_id: string }>;
+  columns: MasterSubjectColumn[];
 } {
-  const students = classFilter && classFilter !== 'ALL'
-    ? db.students.filter((s) => s.class_name === classFilter)
-    : db.students;
+  const {
+    partFilter = 'ALL',
+    programFilter = 'ALL',
+    sectionFilter = 'ALL',
+    dateFilter = 'ALL',
+  } = filters;
 
-  const teachers = classFilter && classFilter !== 'ALL'
-    ? db.teachers.filter((t) => t.assigned_class === classFilter)
-    : db.teachers;
+  const filteredStudents = db.students.filter((s) => {
+    const info = parseClassName(s.class_name);
+    const part = s.part || info.part;
+    const program = s.program || info.program;
+    const section = s.section || info.section;
+    if (partFilter !== 'ALL' && part !== partFilter) return false;
+    if (programFilter !== 'ALL' && program !== programFilter) return false;
+    if (sectionFilter !== 'ALL' && section !== sectionFilter) return false;
+    return true;
+  });
 
-  const subjectList = teachers.map((t) => ({
-    class_name: t.assigned_class,
-    subject_name: t.assigned_subject,
-    max_marks: t.max_marks,
-    passing_marks: t.passing_marks,
-    teacher_id: t.id,
-  }));
+  const studentClassSet = new Set(filteredStudents.map((s) => s.class_name));
 
-  const rows: MasterStudentRow[] = students.map((stu) => {
-    const relevantTeachers = db.teachers.filter(
-      (t) => t.assigned_class === stu.class_name
-    );
+  // Build unique (subject_name, test_date) columns from submissions & marks matching filtered classes
+  const colMap = new Map<string, MasterSubjectColumn>();
+
+  for (const sub of db.submissions) {
+    if (!studentClassSet.has(sub.class_name)) continue;
+    const tDate = sub.test_date || getTodayISO();
+    if (dateFilter !== 'ALL' && tDate !== dateFilter) continue;
+    const key = `${sub.subject_name}__${tDate}`;
+    if (!colMap.has(key)) {
+      colMap.set(key, {
+        key,
+        subject_name: sub.subject_name,
+        test_date: tDate,
+        max_marks: sub.max_marks,
+        class_name: sub.class_name,
+        teacher_id: sub.teacher_id,
+        label:
+          dateFilter !== 'ALL'
+            ? sub.subject_name
+            : `${sub.subject_name} (${formatDisplayDate(tDate)})`,
+      });
+    }
+  }
+
+  for (const m of db.marks) {
+    if (!studentClassSet.has(m.class_name)) continue;
+    const tDate = m.test_date || getTodayISO();
+    if (dateFilter !== 'ALL' && tDate !== dateFilter) continue;
+    const key = `${m.subject_name}__${tDate}`;
+    if (!colMap.has(key)) {
+      colMap.set(key, {
+        key,
+        subject_name: m.subject_name,
+        test_date: tDate,
+        max_marks: m.max_marks,
+        class_name: m.class_name,
+        teacher_id: m.teacher_id,
+        label:
+          dateFilter !== 'ALL'
+            ? m.subject_name
+            : `${m.subject_name} (${formatDisplayDate(tDate)})`,
+      });
+    }
+  }
+
+  const columns = Array.from(colMap.values()).sort(
+    (a, b) =>
+      a.test_date.localeCompare(b.test_date) ||
+      a.subject_name.localeCompare(b.subject_name)
+  );
+
+  const rows: MasterStudentRow[] = filteredStudents.map((stu) => {
+    const info = parseClassName(stu.class_name);
+    const part = stu.part || info.part;
+    const program = stu.program || info.program;
+    const section = stu.section || info.section;
 
     let totalObt = 0;
     let totalMax = 0;
     let anyEntered = false;
     let anyMissing = false;
     let anyFailed = false;
-    let allAbsent = relevantTeachers.length > 0;
+    let allAbsent = false;
+    let relevantCols = 0;
 
-    const subjects = relevantTeachers.map((t) => {
-      const mark = db.marks.find(
-        (m) =>
-          m.student_id === stu.id &&
-          m.class_name === stu.class_name &&
-          m.subject_name === t.assigned_subject
-      );
+    const cells: MasterStudentRow['cells'] = {};
+
+    for (const col of columns) {
       const sub = db.submissions.find(
         (s) =>
-          s.teacher_id === t.id &&
           s.class_name === stu.class_name &&
-          s.subject_name === t.assigned_subject
+          s.subject_name === col.subject_name &&
+          (s.test_date || getTodayISO()) === col.test_date
+      );
+      const m = db.marks.find(
+        (x) =>
+          x.student_id === stu.id &&
+          x.class_name === stu.class_name &&
+          x.subject_name === col.subject_name &&
+          (x.test_date || getTodayISO()) === col.test_date
       );
 
-      const isAbsent = Boolean(mark?.is_absent);
-      const obtained = mark && !mark.is_absent ? mark.obtained_marks : null;
+      if (!sub && !m) continue;
+      relevantCols++;
 
-      totalMax += t.max_marks;
+      const maxMarks = m?.max_marks || sub?.max_marks || col.max_marks;
+      const passingMarks =
+        sub?.passing_marks ?? Math.ceil(maxMarks * 0.33);
+      const isAbsent = Boolean(m?.is_absent);
+      const obtained = m && !m.is_absent ? m.obtained_marks : null;
+
+      totalMax += maxMarks;
 
       if (isAbsent) {
         anyEntered = true;
         anyFailed = true;
       } else if (obtained !== null && obtained !== undefined) {
         anyEntered = true;
-        allAbsent = false;
         totalObt += obtained;
-        if (obtained < t.passing_marks) {
-          anyFailed = true;
-        }
+        if (obtained < passingMarks) anyFailed = true;
       } else {
-        allAbsent = false;
         anyMissing = true;
       }
 
-      return {
-        subject_name: t.assigned_subject,
-        teacher_id: t.id,
-        max_marks: t.max_marks,
+      cells[col.key] = {
+        subject_name: col.subject_name,
+        test_date: col.test_date,
+        teacher_id: sub?.teacher_id || m?.teacher_id || col.teacher_id,
+        max_marks: maxMarks,
+        passing_marks: passingMarks,
         obtained_marks: obtained ?? null,
         is_absent: isAbsent,
-        passing_marks: t.passing_marks,
-        submission_status: (sub ? sub.status : 'pending') as
+        submission_status: (sub ? sub.status : 'draft') as
           | 'pending'
           | 'draft'
           | 'submitted'
           | 'unlocked',
       };
-    });
+    }
+
+    const absentCount = Object.values(cells).filter((c) => c.is_absent).length;
+    allAbsent = relevantCols > 0 && absentCount === relevantCols;
 
     const percentage =
       totalMax > 0 ? Math.round((totalObt / totalMax) * 1000) / 10 : 0;
     const gradeInfo = calculateGrade(percentage);
 
     let result_status: MasterStudentRow['result_status'] = 'Incomplete';
-    if (allAbsent && relevantTeachers.length > 0) result_status = 'Absent';
-    else if (!anyEntered || anyMissing) result_status = 'Incomplete';
+    if (relevantCols === 0 || !anyEntered) result_status = 'Incomplete';
+    else if (allAbsent) result_status = 'Absent';
+    else if (anyMissing) result_status = 'Incomplete';
     else if (anyFailed || !gradeInfo.isPass) result_status = 'Fail';
     else result_status = 'Pass';
 
@@ -259,7 +401,10 @@ export function buildMasterResults(
       full_name: stu.full_name,
       father_name: stu.father_name || '',
       class_name: stu.class_name,
-      subjects,
+      part,
+      program,
+      section,
+      cells,
       total_obtained: Math.round(totalObt * 100) / 100,
       total_max: totalMax,
       percentage,
@@ -268,32 +413,30 @@ export function buildMasterResults(
     };
   });
 
-  return { rows, subjects: subjectList };
+  return { rows, columns };
 }
 
-function makeFlatExportRows(db: AppDatabaseState, classFilter?: string) {
-  const { rows } = buildMasterResults(db, classFilter);
-  const allSubjectNames = Array.from(
-    new Set(rows.flatMap((r) => r.subjects.map((s) => s.subject_name)))
-  );
-
+function makeFlatExportRows(db: AppDatabaseState, filters: MasterFilterOptions) {
+  const { rows, columns } = buildMasterResults(db, filters);
   return rows.map((r) => {
     const out: Record<string, string | number> = {
       'Roll Number': r.roll_number,
       'Student Name': r.full_name,
       'Father Name': r.father_name,
-      Class: r.class_name,
+      Part: r.part,
+      Class: r.program,
+      Section: r.section,
     };
-    for (const subName of allSubjectNames) {
-      const s = r.subjects.find((x) => x.subject_name === subName);
-      if (!s) {
-        out[subName] = 'N/A';
-      } else if (s.is_absent) {
-        out[subName] = 'ABS';
-      } else if (s.obtained_marks === null) {
-        out[subName] = '';
+    for (const col of columns) {
+      const c = r.cells[col.key];
+      if (!c) {
+        out[col.label] = 'N/A';
+      } else if (c.is_absent) {
+        out[col.label] = 'ABS';
+      } else if (c.obtained_marks === null) {
+        out[col.label] = '';
       } else {
-        out[subName] = `${s.obtained_marks} / ${s.max_marks}`;
+        out[col.label] = `${c.obtained_marks} / ${c.max_marks}`;
       }
     }
     out['Total Obtained'] = r.total_obtained;
@@ -305,80 +448,77 @@ function makeFlatExportRows(db: AppDatabaseState, classFilter?: string) {
   });
 }
 
+function makeFileTag(filters: MasterFilterOptions, settings?: ExamSettings) {
+  const parts = [
+    settings?.exam_title || 'college_results',
+    filters.partFilter && filters.partFilter !== 'ALL' ? filters.partFilter : '',
+    filters.programFilter && filters.programFilter !== 'ALL' ? filters.programFilter : '',
+    filters.sectionFilter && filters.sectionFilter !== 'ALL' ? filters.sectionFilter : '',
+    filters.dateFilter && filters.dateFilter !== 'ALL' ? filters.dateFilter : '',
+  ]
+    .filter(Boolean)
+    .join('_');
+  return parts.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 60);
+}
+
 export function exportResultsToCSV(
   db: AppDatabaseState,
-  classFilter?: string,
+  filters: MasterFilterOptions,
   settings?: ExamSettings
 ): void {
-  const flatRows = makeFlatExportRows(db, classFilter);
+  const flatRows = makeFlatExportRows(db, filters);
   const ws = XLSX.utils.json_to_sheet(flatRows);
   const csv = XLSX.utils.sheet_to_csv(ws);
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
-  const tag = (classFilter && classFilter !== 'ALL' ? classFilter : 'all_classes')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_');
-  const examTag = (settings?.exam_title || 'exam_results')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .slice(0, 28);
   link.href = url;
-  link.download = `${examTag}_${tag}.csv`;
+  link.download = `${makeFileTag(filters, settings)}.csv`;
   link.click();
   URL.revokeObjectURL(url);
 }
 
 export function exportResultsToExcel(
   db: AppDatabaseState,
-  classFilter?: string,
+  filters: MasterFilterOptions,
   settings?: ExamSettings
 ): void {
-  const flatRows = makeFlatExportRows(db, classFilter);
+  const flatRows = makeFlatExportRows(db, filters);
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.json_to_sheet(flatRows);
   XLSX.utils.book_append_sheet(wb, ws, 'Master Results');
 
-  // Also include a Teacher Submissions Summary sheet
-  const teacherSummary = db.teachers.map((t) => {
-    const sub = db.submissions.find(
-      (s) =>
-        s.teacher_id === t.id &&
-        s.class_name === t.assigned_class &&
-        s.subject_name === t.assigned_subject
-    );
+  const subSummary = db.submissions.map((sub) => {
+    const teacher = db.teachers.find((t) => t.id === sub.teacher_id);
+    const info = parseClassName(sub.class_name);
     const totalStudents = db.students.filter(
-      (s) => s.class_name === t.assigned_class
+      (s) => s.class_name === sub.class_name
     ).length;
     const markedCount = db.marks.filter(
       (m) =>
-        m.teacher_id === t.id &&
-        m.class_name === t.assigned_class &&
-        m.subject_name === t.assigned_subject &&
+        m.class_name === sub.class_name &&
+        m.subject_name === sub.subject_name &&
+        (m.test_date || getTodayISO()) === (sub.test_date || getTodayISO()) &&
         (m.is_absent || m.obtained_marks !== null)
     ).length;
     return {
-      'Teacher ID': t.teacher_code,
-      'Teacher Name': t.full_name,
-      Class: t.assigned_class,
-      Subject: t.assigned_subject,
-      'Max Marks': t.max_marks,
+      'Teacher ID': teacher?.teacher_code || '—',
+      'Teacher Name': teacher?.full_name || '—',
+      Part: info.part,
+      Class: info.program,
+      Section: info.section,
+      Subject: sub.subject_name,
+      'Test Date': sub.test_date || '—',
+      'Total Marks': sub.max_marks,
       'Students Marked': `${markedCount} / ${totalStudents}`,
-      Status: sub ? sub.status.toUpperCase() : 'PENDING',
-      'Submitted At': sub?.submitted_at
+      Status: sub.status.toUpperCase(),
+      'Submitted At': sub.submitted_at
         ? new Date(sub.submitted_at).toLocaleString()
         : '—',
     };
   });
-  const ws2 = XLSX.utils.json_to_sheet(teacherSummary);
-  XLSX.utils.book_append_sheet(wb, ws2, 'Submission Status');
+  const ws2 = XLSX.utils.json_to_sheet(subSummary);
+  XLSX.utils.book_append_sheet(wb, ws2, 'Test Submissions');
 
-  const tag = (classFilter && classFilter !== 'ALL' ? classFilter : 'all_classes')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_');
-  const examTag = (settings?.exam_title || 'exam_results')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .slice(0, 28);
-  XLSX.writeFile(wb, `${examTag}_${tag}.xlsx`);
+  XLSX.writeFile(wb, `${makeFileTag(filters, settings)}.xlsx`);
 }

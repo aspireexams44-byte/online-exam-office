@@ -11,6 +11,11 @@ import {
   MessageSquare,
   Users,
   BookOpen,
+  ArrowLeft,
+  ArrowRight,
+  Calendar,
+  Hash,
+  GraduationCap,
 } from 'lucide-react';
 import type {
   AppDatabaseState,
@@ -18,7 +23,18 @@ import type {
   SubmissionStatus,
   Teacher,
   TeacherMarkDraftRow,
+  TeacherTestSelection,
 } from '../types';
+import {
+  COLLEGE_PARTS,
+  COLLEGE_PROGRAMS,
+  COLLEGE_SECTIONS,
+  QUICK_TOTAL_MARKS,
+  formatClassName,
+  formatDisplayDate,
+  getTodayISO,
+  parseClassName,
+} from '../lib/college';
 import { saveTeacherSubmission } from '../lib/dataService';
 import { SubmissionStatusBadge } from './StatusBadge';
 
@@ -41,46 +57,179 @@ export function TeacherPanel({
   onOpenSetup,
   onNotify,
 }: TeacherPanelProps) {
+  const defaultParsed = useMemo(
+    () => parseClassName(teacher.assigned_class),
+    [teacher.assigned_class]
+  );
+
+  // Step 1 selector state
+  const [selectedPart, setSelectedPart] = useState<string>(
+    defaultParsed.part || 'Part 1'
+  );
+  const [selectedProgram, setSelectedProgram] = useState<string>(
+    defaultParsed.program && COLLEGE_PROGRAMS.includes(defaultParsed.program as (typeof COLLEGE_PROGRAMS)[number])
+      ? defaultParsed.program
+      : COLLEGE_PROGRAMS[0]
+  );
+  const [selectedSection, setSelectedSection] = useState<string>(
+    defaultParsed.section || 'Boys'
+  );
+  const [testDate, setTestDate] = useState<string>(getTodayISO());
+  const [totalMarksInput, setTotalMarksInput] = useState<string>(
+    String(teacher.max_marks || 50)
+  );
+  const [subjectInput, setSubjectInput] = useState<string>(
+    teacher.assigned_subject || ''
+  );
+
+  // Active loaded class/test (Step 2)
+  const [activeSelection, setActiveSelection] =
+    useState<TeacherTestSelection | null>(null);
+
+  // Marks entry state
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState<'draft' | 'submitted' | null>(null);
   const [confirmLockOpen, setConfirmLockOpen] = useState(false);
   const [expandedRemarkId, setExpandedRemarkId] = useState<string | null>(null);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [rows, setRows] = useState<TeacherMarkDraftRow[]>([]);
 
-  // Filter strictly to the teacher's assigned class
-  const assignedStudents = useMemo(
-    () =>
-      db.students
-        .filter((s) => s.class_name === teacher.assigned_class)
-        .sort((a, b) => a.roll_number.localeCompare(b.roll_number)),
-    [db.students, teacher.assigned_class]
+  const previewClassName = formatClassName(
+    selectedPart,
+    selectedProgram,
+    selectedSection
   );
 
-  const submission = useMemo(
+  const previewStudentCount = useMemo(
+    () => db.students.filter((s) => s.class_name === previewClassName).length,
+    [db.students, previewClassName]
+  );
+
+  // Existing submission for preview selection (so teacher sees if date already has draft/locked marks)
+  const previewExistingSub = useMemo(
     () =>
       db.submissions.find(
         (s) =>
           s.teacher_id === teacher.id &&
-          s.class_name === teacher.assigned_class &&
-          s.subject_name === teacher.assigned_subject
+          s.class_name === previewClassName &&
+          s.subject_name === subjectInput.trim() &&
+          (s.test_date || getTodayISO()) === testDate
       ),
-    [db.submissions, teacher]
+    [db.submissions, teacher.id, previewClassName, subjectInput, testDate]
   );
+
+  // Recent submissions by this teacher
+  const recentSubmissions = useMemo(
+    () =>
+      db.submissions
+        .filter((s) => s.teacher_id === teacher.id)
+        .sort((a, b) =>
+          (b.updated_at || b.test_date || '').localeCompare(
+            a.updated_at || a.test_date || ''
+          )
+        )
+        .slice(0, 8),
+    [db.submissions, teacher.id]
+  );
+
+  function handleEnterClassData(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    const cleanSubject = subjectInput.trim() || teacher.assigned_subject;
+    const totalMarks = Number(totalMarksInput);
+    if (!testDate) {
+      onNotify('Please select a Test Date.', 'error');
+      return;
+    }
+    if (!Number.isFinite(totalMarks) || totalMarks <= 0) {
+      onNotify('Please enter valid Total Marks (greater than 0).', 'error');
+      return;
+    }
+
+    const existingSub = db.submissions.find(
+      (s) =>
+        s.teacher_id === teacher.id &&
+        s.class_name === previewClassName &&
+        s.subject_name === cleanSubject &&
+        (s.test_date || getTodayISO()) === testDate
+    );
+
+    const effectiveMax = existingSub?.max_marks || totalMarks;
+    const effectivePass =
+      existingSub?.passing_marks ?? Math.ceil(effectiveMax * 0.33);
+
+    setHasUnsavedChanges(false);
+    setSearch('');
+    setActiveSelection({
+      part: selectedPart,
+      program: selectedProgram,
+      section: selectedSection,
+      class_name: previewClassName,
+      subject_name: cleanSubject,
+      test_date: testDate,
+      total_marks: effectiveMax,
+      passing_marks: effectivePass,
+    });
+  }
+
+  function openExistingSubmission(
+    className: string,
+    subjectName: string,
+    subDate: string,
+    maxMarks: number,
+    passingMarks?: number
+  ) {
+    const info = parseClassName(className);
+    setSelectedPart(info.part || 'Part 1');
+    setSelectedProgram(info.program || COLLEGE_PROGRAMS[0]);
+    setSelectedSection(info.section || 'Boys');
+    setTestDate(subDate);
+    setTotalMarksInput(String(maxMarks));
+    setSubjectInput(subjectName);
+    setHasUnsavedChanges(false);
+    setSearch('');
+    setActiveSelection({
+      part: info.part || 'Part 1',
+      program: info.program || className,
+      section: info.section || 'Boys',
+      class_name: className,
+      subject_name: subjectName,
+      test_date: subDate,
+      total_marks: maxMarks,
+      passing_marks: passingMarks ?? Math.ceil(maxMarks * 0.33),
+    });
+  }
+
+  // Filter strictly to the active Part + Class + Section
+  const assignedStudents = useMemo(() => {
+    if (!activeSelection) return [];
+    return db.students
+      .filter((s) => s.class_name === activeSelection.class_name)
+      .sort((a, b) => a.roll_number.localeCompare(b.roll_number));
+  }, [db.students, activeSelection]);
+
+  const submission = useMemo(() => {
+    if (!activeSelection) return undefined;
+    return db.submissions.find(
+      (s) =>
+        s.teacher_id === teacher.id &&
+        s.class_name === activeSelection.class_name &&
+        s.subject_name === activeSelection.subject_name &&
+        (s.test_date || getTodayISO()) === activeSelection.test_date
+    );
+  }, [db.submissions, teacher.id, activeSelection]);
 
   const submissionStatus: SubmissionStatus = submission?.status || 'pending';
   const isLocked = submissionStatus === 'submitted';
 
-  const [rows, setRows] = useState<TeacherMarkDraftRow[]>([]);
-
-  // Hydrate rows from database whenever student list / marks change (unless teacher has unsaved local edits)
   useEffect(() => {
-    if (hasUnsavedChanges) return;
+    if (!activeSelection || hasUnsavedChanges) return;
     const nextRows: TeacherMarkDraftRow[] = assignedStudents.map((stu) => {
       const m = db.marks.find(
         (x) =>
           x.student_id === stu.id &&
-          x.class_name === teacher.assigned_class &&
-          x.subject_name === teacher.assigned_subject
+          x.class_name === activeSelection.class_name &&
+          x.subject_name === activeSelection.subject_name &&
+          (x.test_date || getTodayISO()) === activeSelection.test_date
       );
       return {
         student_id: stu.id,
@@ -96,7 +245,7 @@ export function TeacherPanel({
       };
     });
     setRows(nextRows);
-  }, [assignedStudents, db.marks, teacher, hasUnsavedChanges]);
+  }, [assignedStudents, db.marks, activeSelection, hasUnsavedChanges]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -109,6 +258,7 @@ export function TeacherPanel({
   }, [rows, search]);
 
   const stats = useMemo(() => {
+    const max = activeSelection?.total_marks || 100;
     const total = rows.length;
     const absent = rows.filter((r) => r.is_absent).length;
     const scored = rows.filter(
@@ -119,16 +269,13 @@ export function TeacherPanel({
     const invalidCount = rows.filter((r) => {
       if (r.is_absent || r.obtained_marks.trim() === '') return false;
       const n = Number(r.obtained_marks);
-      return Number.isNaN(n) || n < 0 || n > teacher.max_marks;
+      return Number.isNaN(n) || n < 0 || n > max;
     }).length;
     const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
     return { total, absent, scored, completed, remaining, invalidCount, pct };
-  }, [rows, teacher.max_marks]);
+  }, [rows, activeSelection]);
 
-  function updateRow(
-    studentId: string,
-    patch: Partial<TeacherMarkDraftRow>
-  ) {
+  function updateRow(studentId: string, patch: Partial<TeacherMarkDraftRow>) {
     if (isLocked) return;
     setHasUnsavedChanges(true);
     setRows((prev) =>
@@ -137,17 +284,19 @@ export function TeacherPanel({
   }
 
   function validateMarks(): string | null {
+    const max = activeSelection?.total_marks || 100;
     for (const r of rows) {
       if (r.is_absent || r.obtained_marks.trim() === '') continue;
       const n = Number(r.obtained_marks);
-      if (Number.isNaN(n) || n < 0 || n > teacher.max_marks) {
-        return `Invalid marks for ${r.roll_number} (${r.full_name}). Enter a number between 0 and ${teacher.max_marks}.`;
+      if (Number.isNaN(n) || n < 0 || n > max) {
+        return `Invalid marks for ${r.roll_number} (${r.full_name}). Enter 0 to ${max}.`;
       }
     }
     return null;
   }
 
   async function persist(targetStatus: 'draft' | 'submitted') {
+    if (!activeSelection) return;
     const validationErr = validateMarks();
     if (validationErr) {
       onNotify(validationErr, 'error');
@@ -165,15 +314,22 @@ export function TeacherPanel({
         is_absent: r.is_absent,
         remarks: r.remarks.trim(),
       }));
-      const updated = await saveTeacherSubmission(mode, teacher, payload, targetStatus);
+      const updated = await saveTeacherSubmission(
+        mode,
+        teacher,
+        activeSelection,
+        payload,
+        targetStatus
+      );
       setHasUnsavedChanges(false);
       setConfirmLockOpen(false);
       onDataUpdated(updated);
-      if (targetStatus === 'submitted') {
-        onNotify('Marks submitted and locked successfully.', 'success');
-      } else {
-        onNotify('Draft saved. You can continue editing anytime.', 'success');
-      }
+      onNotify(
+        targetStatus === 'submitted'
+          ? 'Marks submitted and locked successfully!'
+          : 'Draft saved. You can continue editing anytime.',
+        'success'
+      );
     } catch (err) {
       onNotify(
         err instanceof Error ? err.message : 'Failed to save marks.',
@@ -184,68 +340,375 @@ export function TeacherPanel({
     }
   }
 
-  return (
-    <div className="min-h-screen bg-slate-50 flex flex-col pb-32">
-      {/* Top Sticky App Bar */}
-      <header className="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800 shadow-xs">
-        <div className="mx-auto max-w-3xl px-4 py-3 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-xs font-medium text-blue-300 truncate">
-              Teacher Portal · {teacher.teacher_code}
+  function handleBackToSelector() {
+    if (
+      hasUnsavedChanges &&
+      !window.confirm('You have unsaved marks. Go back without saving?')
+    ) {
+      return;
+    }
+    setHasUnsavedChanges(false);
+    setActiveSelection(null);
+  }
+
+  // ==================== STEP 1: PART / CLASS / SECTION / DATE / TOTAL MARKS ====================
+  if (!activeSelection) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col pb-10">
+        <header className="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800 shadow-xs">
+          <div className="mx-auto max-w-3xl px-4 py-3 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-600">
+                <GraduationCap className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-blue-300 truncate">
+                  Teacher Portal · {teacher.teacher_code}
+                </p>
+                <h1 className="text-base font-bold truncate leading-tight">
+                  {teacher.full_name}
+                </h1>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {mode === 'demo' && (
+                <button
+                  onClick={onOpenSetup}
+                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold bg-amber-500/15 text-amber-200 ring-1 ring-amber-400/30 cursor-pointer"
+                >
+                  <Database className="h-3.5 w-3.5" />
+                  SQL
+                </button>
+              )}
+              <button
+                onClick={onLogout}
+                id="btn-teacher-logout"
+                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3.5 text-sm font-semibold text-white hover:bg-white/20 transition cursor-pointer"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>Exit</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-3xl px-4 pt-5 space-y-5 animate-fade-up">
+          <div className="space-y-1">
+            <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+              Select Class &amp; Test Details
+            </h2>
+            <p className="text-sm text-slate-600">
+              Choose Part, Class, Boys/Girls Section, Test Date, and Total Marks to load students.
             </p>
-            <h1 className="text-base sm:text-lg font-bold truncate leading-tight">
-              {teacher.assigned_class} — {teacher.assigned_subject}
-            </h1>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <form
+            onSubmit={handleEnterClassData}
+            className="rounded-2xl bg-white border border-slate-200 shadow-xs p-4 sm:p-6 space-y-5"
+          >
+            {/* 1. Part Selector */}
+            <div className="space-y-2">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                1. Select Part
+              </label>
+              <div className="grid grid-cols-2 gap-2.5">
+                {COLLEGE_PARTS.map((part) => (
+                  <button
+                    key={part}
+                    type="button"
+                    id={`select-part-${part.toLowerCase().replace(/\s+/g, '-')}`}
+                    onClick={() => setSelectedPart(part)}
+                    className={`min-h-[54px] rounded-xl border-2 text-base font-extrabold transition cursor-pointer active:scale-[0.98] ${
+                      selectedPart === part
+                        ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
+                        : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-blue-300'
+                    }`}
+                  >
+                    {part}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 2. Class / Program Selector */}
+            <div className="space-y-2">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                2. Select Class
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                {COLLEGE_PROGRAMS.map((program) => (
+                  <button
+                    key={program}
+                    type="button"
+                    onClick={() => setSelectedProgram(program)}
+                    className={`min-h-[56px] rounded-xl border-2 px-3 py-2 text-sm font-bold leading-tight transition cursor-pointer active:scale-[0.98] ${
+                      selectedProgram === program
+                        ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
+                        : 'border-slate-200 bg-white text-slate-800 hover:border-slate-400'
+                    }`}
+                  >
+                    {program}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 3. Section Selector (Boys / Girls) */}
+            <div className="space-y-2">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                3. Select Section
+              </label>
+              <div className="grid grid-cols-2 gap-2.5">
+                {COLLEGE_SECTIONS.map((section) => {
+                  const active = selectedSection === section;
+                  return (
+                    <button
+                      key={section}
+                      type="button"
+                      id={`select-section-${section.toLowerCase()}`}
+                      onClick={() => setSelectedSection(section)}
+                      className={`min-h-[54px] rounded-xl border-2 text-base font-extrabold transition cursor-pointer active:scale-[0.98] ${
+                        active
+                          ? section === 'Girls'
+                            ? 'border-rose-600 bg-rose-600 text-white shadow-xs'
+                            : 'border-blue-600 bg-blue-600 text-white shadow-xs'
+                          : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-slate-400'
+                      }`}
+                    >
+                      {section}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Live Selection Preview Strip */}
+            <div className="rounded-xl bg-slate-100 border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-bold text-slate-900">
+                {previewClassName}
+              </div>
+              <div className="flex items-center gap-2">
+                {previewExistingSub && (
+                  <SubmissionStatusBadge status={previewExistingSub.status} />
+                )}
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold tabular-nums ${
+                    previewStudentCount > 0
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  {previewStudentCount} student{previewStudentCount === 1 ? '' : 's'}
+                </span>
+              </div>
+            </div>
+
+            {/* 4. Subject, Test Date & Total Marks */}
+            <div className="space-y-3 pt-1 border-t border-slate-100">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="test-subject"
+                  className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500"
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  Subject
+                </label>
+                <input
+                  id="test-subject"
+                  type="text"
+                  required
+                  value={subjectInput}
+                  onChange={(e) => setSubjectInput(e.target.value)}
+                  placeholder="e.g. Physics, Mathematics, Computer Science"
+                  className="w-full min-h-[50px] rounded-xl border border-slate-300 bg-white px-4 text-base font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="test-date"
+                    className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500"
+                  >
+                    <Calendar className="h-3.5 w-3.5" />
+                    Test Date
+                  </label>
+                  <input
+                    id="test-date"
+                    type="date"
+                    required
+                    value={testDate}
+                    onChange={(e) => setTestDate(e.target.value)}
+                    className="w-full min-h-[52px] rounded-xl border border-slate-300 bg-white px-4 text-base font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="test-total-marks"
+                    className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500"
+                  >
+                    <Hash className="h-3.5 w-3.5" />
+                    Total Marks
+                  </label>
+                  <input
+                    id="test-total-marks"
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    max={500}
+                    required
+                    value={totalMarksInput}
+                    onChange={(e) => setTotalMarksInput(e.target.value)}
+                    placeholder="e.g. 50"
+                    className="w-full min-h-[52px] rounded-xl border border-slate-300 bg-white px-4 text-base font-bold text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  />
+                </div>
+              </div>
+
+              {/* Quick Total Marks Presets */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-semibold text-slate-500 mr-1">
+                  Quick Marks:
+                </span>
+                {QUICK_TOTAL_MARKS.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setTotalMarksInput(String(m))}
+                    className={`min-h-[34px] rounded-lg px-3 text-xs font-bold tabular-nums border transition cursor-pointer ${
+                      totalMarksInput === String(m)
+                        ? 'border-blue-700 bg-blue-50 text-blue-800'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <button
-              onClick={onOpenSetup}
-              className={`hidden sm:inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                mode === 'supabase'
-                  ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-400/30'
-                  : 'bg-amber-500/15 text-amber-200 ring-1 ring-amber-400/30'
-              }`}
+              type="submit"
+              id="btn-enter-class"
+              className="w-full min-h-[58px] inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-6 text-base font-extrabold text-white shadow-sm hover:bg-blue-800 active:scale-[0.99] transition cursor-pointer"
             >
-              <Database className="h-3.5 w-3.5" />
-              {mode === 'supabase' ? 'Live' : 'Demo'}
+              <span>Enter Class Data</span>
+              <ArrowRight className="h-5 w-5" />
             </button>
+          </form>
+
+          {/* Recent Tests by this Teacher */}
+          {recentSubmissions.length > 0 && (
+            <section className="space-y-2.5">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 px-1">
+                Recent Test Sheets
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {recentSubmissions.map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() =>
+                      openExistingSubmission(
+                        sub.class_name,
+                        sub.subject_name,
+                        sub.test_date || getTodayISO(),
+                        sub.max_marks,
+                        sub.passing_marks
+                      )
+                    }
+                    className="rounded-2xl bg-white border border-slate-200 p-4 text-left hover:border-blue-300 hover:bg-blue-50/40 transition cursor-pointer space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-sm font-bold text-slate-900 leading-tight">
+                        {sub.class_name}
+                      </span>
+                      <SubmissionStatusBadge status={sub.status} />
+                    </div>
+                    <p className="text-xs text-slate-600 tabular-nums">
+                      <strong>{sub.subject_name}</strong> ·{' '}
+                      {formatDisplayDate(sub.test_date)} · Total {sub.max_marks}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+        </main>
+      </div>
+    );
+  }
+
+  // ==================== STEP 2: CLASS MARKS ENTRY SCREEN ====================
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col pb-32">
+      <header className="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800 shadow-xs">
+        <div className="mx-auto max-w-3xl px-4 py-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <button
-              onClick={onLogout}
-              id="btn-teacher-logout"
-              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3.5 text-sm font-semibold text-white hover:bg-white/20 transition cursor-pointer"
+              type="button"
+              onClick={handleBackToSelector}
+              className="min-h-[42px] min-w-[42px] shrink-0 inline-flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 transition cursor-pointer"
+              aria-label="Change class or test"
             >
-              <LogOut className="h-4 w-4" />
-              <span>Exit</span>
+              <ArrowLeft className="h-5 w-5" />
             </button>
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-blue-300 truncate">
+                {activeSelection.subject_name} · {formatDisplayDate(activeSelection.test_date)}
+              </p>
+              <h1 className="text-sm sm:text-base font-bold truncate leading-tight">
+                {activeSelection.class_name}
+              </h1>
+            </div>
           </div>
+
+          <button
+            onClick={onLogout}
+            id="btn-teacher-logout"
+            className="min-h-[42px] shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3 text-sm font-semibold text-white hover:bg-white/20 transition cursor-pointer"
+          >
+            <LogOut className="h-4 w-4" />
+            <span className="hidden sm:inline">Exit</span>
+          </button>
         </div>
       </header>
 
       <main className="mx-auto w-full max-w-3xl px-4 pt-4 space-y-4">
-        {/* Assignment Summary Card */}
         <section className="rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 shadow-xs space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Assigned Class &amp; Subject Only
-              </p>
-              <div className="flex items-center gap-2 text-slate-900">
-                <BookOpen className="h-4 w-4 text-blue-700 shrink-0" />
-                <span className="text-base font-bold">{teacher.full_name}</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="rounded-md bg-blue-100 px-2 py-0.5 text-xs font-bold text-blue-800">
+                  {activeSelection.part}
+                </span>
+                <span className="rounded-md bg-slate-900 px-2 py-0.5 text-xs font-bold text-white">
+                  {activeSelection.program}
+                </span>
+                <span
+                  className={`rounded-md px-2 py-0.5 text-xs font-bold ${
+                    activeSelection.section === 'Girls'
+                      ? 'bg-rose-100 text-rose-800'
+                      : 'bg-sky-100 text-sky-800'
+                  }`}
+                >
+                  {activeSelection.section}
+                </span>
               </div>
-              <p className="text-xs text-slate-600">
-                Max Marks: <strong className="text-slate-900 tabular-nums">{teacher.max_marks}</strong>
+              <p className="text-xs text-slate-600 pt-1">
+                Subject: <strong className="text-slate-900">{activeSelection.subject_name}</strong>
                 {' · '}
-                Passing: <strong className="text-slate-900 tabular-nums">{teacher.passing_marks}</strong>
+                Test Date: <strong className="text-slate-900">{formatDisplayDate(activeSelection.test_date)}</strong>
                 {' · '}
-                {db.settings.exam_title}
+                Total Marks: <strong className="text-slate-900 tabular-nums">{activeSelection.total_marks}</strong>
               </p>
             </div>
             <SubmissionStatusBadge status={submissionStatus} />
           </div>
 
-          {/* Progress Bar */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs font-semibold">
               <span className="text-slate-700 tabular-nums">
@@ -258,11 +721,7 @@ export function TeacherPanel({
             <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all duration-300 ${
-                  isLocked
-                    ? 'bg-emerald-600'
-                    : stats.pct === 100
-                    ? 'bg-blue-600'
-                    : 'bg-blue-500'
+                  isLocked ? 'bg-emerald-600' : 'bg-blue-600'
                 }`}
                 style={{ width: `${stats.pct}%` }}
               />
@@ -272,7 +731,7 @@ export function TeacherPanel({
           {hasUnsavedChanges && !isLocked && (
             <div className="flex items-center gap-2 rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2 text-xs font-semibold text-amber-800">
               <AlertTriangle className="h-4 w-4 shrink-0" />
-              You have unsaved changes — tap Save Draft or Final Submit below.
+              Unsaved changes — tap Save Draft or Final Submit below.
             </div>
           )}
 
@@ -286,7 +745,7 @@ export function TeacherPanel({
                   {submission?.submitted_at
                     ? new Date(submission.submitted_at).toLocaleString()
                     : 'record'}
-                  . Contact the Exam Office Admin if you need it unlocked for changes.
+                  . Contact Admin to unlock if changes are required.
                 </p>
               </div>
             </div>
@@ -300,14 +759,13 @@ export function TeacherPanel({
                 <p className="text-xs text-blue-800 mt-0.5">
                   {submission?.admin_note
                     ? `Note: ${submission.admin_note}`
-                    : 'Please update the required marks and submit & lock again.'}
+                    : 'Please update marks and submit & lock again.'}
                 </p>
               </div>
             </div>
           )}
         </section>
 
-        {/* Search Bar */}
         <div className="relative">
           <Search className="h-5 w-5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
@@ -319,16 +777,23 @@ export function TeacherPanel({
           />
         </div>
 
-        {/* Student Marks List */}
         {assignedStudents.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center space-y-2">
+          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center space-y-3">
             <Users className="h-8 w-8 text-slate-400 mx-auto" />
             <p className="font-semibold text-slate-800">
-              No students found for {teacher.assigned_class}
+              No students found in {activeSelection.class_name}
             </p>
             <p className="text-sm text-slate-500">
-              Ask the Exam Office Admin to upload the student list via CSV/Excel.
+              Ask the Admin to upload or add students for this Part, Class &amp; Section.
             </p>
+            <button
+              type="button"
+              onClick={handleBackToSelector}
+              className="min-h-[46px] inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 text-sm font-bold text-slate-800 hover:bg-slate-50 cursor-pointer"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Select Another Class
+            </button>
           </div>
         ) : (
           <div className="space-y-2.5">
@@ -339,11 +804,17 @@ export function TeacherPanel({
                   : null;
               const isInvalid =
                 numVal !== null &&
-                (Number.isNaN(numVal) || numVal < 0 || numVal > teacher.max_marks);
+                (Number.isNaN(numVal) ||
+                  numVal < 0 ||
+                  numVal > activeSelection.total_marks);
               const isFail =
-                numVal !== null && !isInvalid && numVal < teacher.passing_marks;
+                numVal !== null &&
+                !isInvalid &&
+                numVal < activeSelection.passing_marks;
               const isPass =
-                numVal !== null && !isInvalid && numVal >= teacher.passing_marks;
+                numVal !== null &&
+                !isInvalid &&
+                numVal >= activeSelection.passing_marks;
               const remarkOpen = expandedRemarkId === row.student_id;
 
               return (
@@ -358,7 +829,6 @@ export function TeacherPanel({
                   }`}
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                    {/* Student Info */}
                     <div className="flex-1 min-w-0 flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -386,21 +856,19 @@ export function TeacherPanel({
                             ? 'bg-blue-50 text-blue-700'
                             : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
                         }`}
-                        title="Add/view remark"
                         aria-label={`Remark for ${row.full_name}`}
                       >
                         <MessageSquare className="h-4 w-4" />
                       </button>
                     </div>
 
-                    {/* Controls: Marks Input + Large Absent Checkbox */}
                     <div className="flex items-stretch gap-2.5 sm:w-[270px] shrink-0">
                       <div className="flex-1 relative">
                         <input
                           type="number"
                           inputMode="decimal"
                           min={0}
-                          max={teacher.max_marks}
+                          max={activeSelection.total_marks}
                           step="0.5"
                           disabled={isLocked || row.is_absent}
                           value={row.is_absent ? '' : row.obtained_marks}
@@ -409,7 +877,11 @@ export function TeacherPanel({
                               obtained_marks: e.target.value,
                             })
                           }
-                          placeholder={row.is_absent ? 'ABS' : `0–${teacher.max_marks}`}
+                          placeholder={
+                            row.is_absent
+                              ? 'ABS'
+                              : `0–${activeSelection.total_marks}`
+                          }
                           aria-label={`Marks for ${row.full_name}`}
                           className={`w-full min-h-[52px] rounded-xl border px-3 text-center text-lg font-bold tabular-nums focus:outline-none focus:ring-2 transition ${
                             row.is_absent
@@ -427,14 +899,16 @@ export function TeacherPanel({
                         />
                         {!row.is_absent && isInvalid && (
                           <p className="text-[11px] font-semibold text-rose-600 mt-1 text-center">
-                            Max {teacher.max_marks}
+                            Max {activeSelection.total_marks}
                           </p>
                         )}
                       </div>
 
                       <label
                         className={`min-h-[52px] min-w-[106px] px-3 inline-flex items-center justify-center gap-2 rounded-xl border text-sm font-bold select-none transition ${
-                          isLocked ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer active:scale-[0.98]'
+                          isLocked
+                            ? 'opacity-70 cursor-not-allowed'
+                            : 'cursor-pointer active:scale-[0.98]'
                         } ${
                           row.is_absent
                             ? 'border-rose-500 bg-rose-600 text-white shadow-xs'
@@ -460,7 +934,6 @@ export function TeacherPanel({
                     </div>
                   </div>
 
-                  {/* Optional Expandable Remark */}
                   {(remarkOpen || row.remarks) && (
                     <div className="mt-3 pt-3 border-t border-slate-100">
                       <input
@@ -470,7 +943,7 @@ export function TeacherPanel({
                         onChange={(e) =>
                           updateRow(row.student_id, { remarks: e.target.value })
                         }
-                        placeholder="Optional remark (e.g. Medical leave, Recheck)..."
+                        placeholder="Optional remark (e.g. Leave, Recheck)…"
                         className="w-full min-h-[42px] rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-800 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none disabled:opacity-70"
                       />
                     </div>
@@ -482,13 +955,12 @@ export function TeacherPanel({
         )}
       </main>
 
-      {/* Sticky Bottom Thumb-Zone Action Bar */}
       <footer className="fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-4px_20px_rgba(15,23,42,0.06)]">
         <div className="mx-auto max-w-3xl px-4 py-3 flex flex-col sm:flex-row gap-2.5">
           {isLocked ? (
             <div className="w-full min-h-[52px] flex items-center justify-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200 text-sm font-bold text-emerald-800">
               <CheckCircle2 className="h-5 w-5 text-emerald-600" />
-              Finalized &amp; Locked — {stats.completed} / {stats.total} Students Recorded
+              Finalized &amp; Locked — {stats.completed} / {stats.total} Recorded
             </div>
           ) : (
             <>
@@ -521,7 +993,6 @@ export function TeacherPanel({
         </div>
       </footer>
 
-      {/* Confirmation Modal Before Final Lock */}
       {confirmLockOpen && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 backdrop-blur-xs p-0 sm:p-4"
@@ -537,11 +1008,10 @@ export function TeacherPanel({
                 Lock Final Submission?
               </h2>
               <p className="text-sm text-slate-600">
-                Once locked, you cannot edit marks for{' '}
-                <strong>
-                  {teacher.assigned_class} — {teacher.assigned_subject}
-                </strong>{' '}
-                unless the Exam Office Admin unlocks it.
+                <strong>{activeSelection.class_name}</strong> ·{' '}
+                <strong>{activeSelection.subject_name}</strong> ·{' '}
+                {formatDisplayDate(activeSelection.test_date)} (Total{' '}
+                {activeSelection.total_marks})
               </p>
             </div>
 
@@ -565,15 +1035,6 @@ export function TeacherPanel({
                 <p className="text-xs font-semibold text-amber-700">Blank</p>
               </div>
             </div>
-
-            {stats.remaining > 0 && (
-              <div className="flex items-start gap-2 rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs font-medium text-amber-900">
-                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
-                <span>
-                  {stats.remaining} student(s) still have blank marks. You can still submit now, or go back and enter marks / check Absent.
-                </span>
-              </div>
-            )}
 
             <div className="flex flex-col sm:flex-row gap-2.5">
               <button

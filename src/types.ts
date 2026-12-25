@@ -36,6 +36,9 @@ export interface Student {
   full_name: string;
   father_name?: string;
   class_name: string;
+  part?: string;
+  program?: string;
+  section?: string;
   created_at?: string;
 }
 
@@ -44,7 +47,9 @@ export interface Submission {
   teacher_id: string;
   class_name: string;
   subject_name: string;
+  test_date?: string;
   max_marks: number;
+  passing_marks?: number;
   status: 'draft' | 'submitted' | 'unlocked';
   submitted_at?: string | null;
   unlocked_at?: string | null;
@@ -60,6 +65,7 @@ export interface MarkRecord {
   teacher_id: string;
   class_name: string;
   subject_name: string;
+  test_date?: string;
   obtained_marks: number | null;
   max_marks: number;
   is_absent: boolean;
@@ -67,12 +73,23 @@ export interface MarkRecord {
   updated_at?: string;
 }
 
+export interface TeacherTestSelection {
+  part: string;
+  program: string;
+  section: string;
+  class_name: string;
+  subject_name: string;
+  test_date: string;
+  total_marks: number;
+  passing_marks: number;
+}
+
 export interface TeacherMarkDraftRow {
   student_id: string;
   roll_number: string;
   full_name: string;
   father_name?: string;
-  obtained_marks: string; // string for clean decimal input editing
+  obtained_marks: string;
   is_absent: boolean;
   remarks: string;
 }
@@ -91,4 +108,5 @@ export interface AppDatabaseState {
   students: Student[];
   submissions: Submission[];
   marks: MarkRecord[];
+  supportsCollegeFields?: boolean;
 }
