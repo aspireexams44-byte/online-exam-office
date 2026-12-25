@@ -8,7 +8,6 @@ import {
   Database,
   AlertCircle,
   GraduationCap,
-  ChevronRight,
 } from 'lucide-react';
 import type { AdminUser, DataSourceMode, ExamSettings, Role, Teacher } from '../types';
 import { loginAdmin, loginTeacher } from '../lib/dataService';
@@ -54,13 +53,6 @@ export function LoginView({
     }
   }
 
-  function fillDemo(nextRole: Role, id: string, pass: string) {
-    setRole(nextRole);
-    setIdentifier(id);
-    setPassword(pass);
-    setError('');
-  }
-
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       {/* Top Institution Bar */}
@@ -80,22 +72,22 @@ export function LoginView({
             </div>
           </div>
 
-          <button
-            onClick={onOpenSetup}
-            className={`shrink-0 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
-              mode === 'supabase'
-                ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-400/30 hover:bg-emerald-500/25'
-                : 'bg-amber-500/15 text-amber-200 ring-1 ring-amber-400/30 hover:bg-amber-500/25'
-            }`}
-          >
-            <Database className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">
-              {mode === 'supabase' ? 'Supabase Live' : 'Demo Mode · Setup SQL'}
+          {mode === 'supabase' ? (
+            <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-400/30">
+              <Database className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Supabase Live</span>
+              <span className="sm:hidden">Live</span>
             </span>
-            <span className="sm:hidden">
-              {mode === 'supabase' ? 'Live' : 'SQL'}
-            </span>
-          </button>
+          ) : (
+            <button
+              onClick={onOpenSetup}
+              className="shrink-0 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition cursor-pointer bg-amber-500/15 text-amber-200 ring-1 ring-amber-400/30 hover:bg-amber-500/25"
+            >
+              <Database className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Demo Mode · Setup SQL</span>
+              <span className="sm:hidden">SQL</span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -178,7 +170,7 @@ export function LoginView({
                   required
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder={role === 'teacher' ? 'e.g. T-101' : 'e.g. admin'}
+                  placeholder={role === 'teacher' ? 'Enter Teacher ID' : 'Enter Admin Username'}
                   className="w-full min-h-[52px] rounded-xl border border-slate-300 bg-white px-4 text-base text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 transition"
                 />
               </div>
@@ -230,67 +222,6 @@ export function LoginView({
                   : 'Sign In to Admin Panel'}
               </button>
             </form>
-          </div>
-
-          {/* Quick-fill Test Credentials Panel */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Quick Access Accounts
-              </p>
-              {mode === 'demo' && (
-                <button
-                  onClick={onOpenSetup}
-                  className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
-                >
-                  Connect Supabase →
-                </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 gap-2">
-              <button
-                type="button"
-                onClick={() => fillDemo('teacher', 'T-101', 'pass123')}
-                className="w-full min-h-[46px] flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-left hover:bg-blue-50 hover:border-blue-200 transition cursor-pointer"
-              >
-                <div>
-                  <p className="text-sm font-semibold text-slate-900">
-                    Teacher · T-101 <span className="font-normal text-slate-500">(Math Draft)</span>
-                  </p>
-                  <p className="text-xs text-slate-500">Grade 10-A · Mathematics · pass123</p>
-                </div>
-                <ChevronRight className="h-4 w-4 text-slate-400" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => fillDemo('teacher', 'T-102', 'pass123')}
-                className="w-full min-h-[46px] flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-left hover:bg-blue-50 hover:border-blue-200 transition cursor-pointer"
-              >
-                <div>
-                  <p className="text-sm font-semibold text-slate-900">
-                    Teacher · T-102 <span className="font-normal text-slate-500">(Physics Locked)</span>
-                  </p>
-                  <p className="text-xs text-slate-500">Grade 10-A · Physics · pass123</p>
-                </div>
-                <ChevronRight className="h-4 w-4 text-slate-400" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => fillDemo('admin', 'admin', 'admin123')}
-                className="w-full min-h-[46px] flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-left hover:bg-emerald-50 hover:border-emerald-200 transition cursor-pointer"
-              >
-                <div>
-                  <p className="text-sm font-semibold text-slate-900">
-                    Admin · admin
-                  </p>
-                  <p className="text-xs text-slate-500">Exam Controller Panel · admin123</p>
-                </div>
-                <ChevronRight className="h-4 w-4 text-slate-400" />
-              </button>
-            </div>
           </div>
         </div>
       </main>
