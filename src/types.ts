@@ -35,6 +35,7 @@ export interface Student {
   roll_number: string;
   full_name: string;
   father_name?: string;
+  guardian_phone?: string;
   class_name: string;
   part?: string;
   program?: string;

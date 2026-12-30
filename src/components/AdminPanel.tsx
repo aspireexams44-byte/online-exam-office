@@ -28,9 +28,12 @@ import {
   AlertTriangle,
   GraduationCap,
   Award,
+  MessageSquare,
 } from 'lucide-react';
 import { TeachersManagerTab } from './TeachersManagerTab';
 import { IndividualStudentReportModal } from './IndividualStudentReportModal';
+import { BulkMarksImportTab } from './BulkMarksImportTab';
+import { SmsAlertsTab } from './SmsAlertsTab';
 import type {
   AdminUser,
   AppDatabaseState,
@@ -73,7 +76,14 @@ import {
 import { ResultStatusBadge, SubmissionStatusBadge } from './StatusBadge';
 import { PrintableReport } from './PrintableReport';
 
-type AdminTab = 'dashboard' | 'master' | 'students' | 'teachers' | 'settings';
+type AdminTab =
+  | 'dashboard'
+  | 'master'
+  | 'bulk-marks'
+  | 'sms'
+  | 'students'
+  | 'teachers'
+  | 'settings';
 
 interface AdminPanelProps {
   mode: DataSourceMode;
@@ -477,6 +487,8 @@ export function AdminPanel({
   const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
     { id: 'dashboard', label: 'Submissions', icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: 'master', label: 'Master Marks', icon: <Table2 className="h-4 w-4" /> },
+    { id: 'bulk-marks', label: 'Marks Excel', icon: <FileSpreadsheet className="h-4 w-4" /> },
+    { id: 'sms', label: 'SMS / Contacts', icon: <MessageSquare className="h-4 w-4" /> },
     { id: 'students', label: 'Students & CSV', icon: <Users className="h-4 w-4" /> },
     { id: 'teachers', label: 'Teachers & Excel', icon: <GraduationCap className="h-4 w-4" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="h-4 w-4" /> },
@@ -1328,6 +1340,26 @@ export function AdminPanel({
                 </div>
               </div>
             </section>
+          )}
+
+          {/* ================= TAB: BULK MARKS EXCEL ================= */}
+          {tab === 'bulk-marks' && (
+            <BulkMarksImportTab
+              mode={mode}
+              db={db}
+              onDataUpdated={onDataUpdated}
+              onNotify={onNotify}
+            />
+          )}
+
+          {/* ================= TAB: SMS & CONTACTS ================= */}
+          {tab === 'sms' && (
+            <SmsAlertsTab
+              mode={mode}
+              db={db}
+              onDataUpdated={onDataUpdated}
+              onNotify={onNotify}
+            />
           )}
 
           {/* ================= TAB 4: TEACHERS & BULK EXCEL ================= */}

@@ -103,6 +103,7 @@ export async function fetchAllData(mode: DataSourceMode): Promise<AppDatabaseSta
       roll_number: String(s.roll_number),
       full_name: String(s.full_name),
       father_name: String(s.father_name || ''),
+      guardian_phone: String(s.guardian_phone || ''),
       class_name: className,
       part: String(s.part || parsed.part || ''),
       program: String(s.program || parsed.program || ''),
@@ -637,6 +638,7 @@ export interface StudentImportInput {
   roll_number: string;
   full_name: string;
   father_name?: string;
+  guardian_phone?: string;
   part: string;
   program: string;
   section: string;
@@ -660,6 +662,7 @@ export async function importStudentsBulk(
         roll_number: r.roll_number.trim(),
         full_name: r.full_name.trim(),
         father_name: (r.father_name || '').trim(),
+        guardian_phone: (r.guardian_phone || '').trim(),
         part,
         program,
         section,
@@ -685,7 +688,14 @@ export async function importStudentsBulk(
       .from('students')
       .upsert(uniqueRows, { onConflict: 'roll_number' });
 
-    // Graceful fallback if part/program/section columns aren't migrated yet
+    if (error && error.message.includes('guardian_phone')) {
+      const withoutPhone = uniqueRows.map(({ guardian_phone: _p, ...rest }) => rest);
+      const retry = await supabase
+        .from('students')
+        .upsert(withoutPhone, { onConflict: 'roll_number' });
+      error = retry.error;
+    }
+
     if (error && (error.message.includes('part') || error.message.includes('program') || error.message.includes('section'))) {
       const fallbackRows = uniqueRows.map(({ roll_number, full_name, father_name, class_name }) => ({
         roll_number,
@@ -712,6 +722,7 @@ export async function importStudentsBulk(
     if (existing) {
       existing.full_name = row.full_name;
       existing.father_name = row.father_name;
+      if (row.guardian_phone) existing.guardian_phone = row.guardian_phone;
       existing.class_name = row.class_name;
       existing.part = row.part;
       existing.program = row.program;
@@ -959,4 +970,222 @@ export async function updateExamSettings(
 
 export function resetDemoDatabase(): AppDatabaseState {
   return resetDemoState();
+}
+
+export interface BulkMarkImportRow {
+  student_id: string;
+  class_name: string;
+  subject_name: string;
+  term_name: string;
+  test_date: string;
+  max_marks: number;
+  obtained_marks: number | null;
+  is_absent: boolean;
+  remarks?: string;
+}
+
+export async function bulkImportMarks(
+  mode: DataSourceMode,
+  teacherId: string,
+  rows: BulkMarkImportRow[],
+  targetStatus: 'draft' | 'submitted'
+): Promise<{
+  submissionsCount: number;
+  marksCount: number;
+  state: AppDatabaseState;
+}> {
+  if (rows.length === 0) {
+    throw new Error('No matched student marks to import.');
+  }
+
+  const now = new Date().toISOString();
+
+  // Group by (class_name, subject_name, term_name, test_date)
+  const groups = new Map<string, BulkMarkImportRow[]>();
+  for (const r of rows) {
+    const key = `${r.class_name}__${r.subject_name}__${r.term_name}__${r.test_date}`;
+    const arr = groups.get(key) || [];
+    arr.push(r);
+    groups.set(key, arr);
+  }
+
+  if (mode === 'supabase') {
+    for (const groupRows of groups.values()) {
+      const sample = groupRows[0];
+      const maxMarks = Math.max(...groupRows.map((x) => x.max_marks));
+      const passingMarks = Math.ceil(maxMarks * 0.33);
+
+      const { data: subRow, error: subErr } = await supabase
+        .from('submissions')
+        .upsert(
+          {
+            teacher_id: teacherId,
+            class_name: sample.class_name,
+            subject_name: sample.subject_name,
+            term_name: sample.term_name,
+            test_date: sample.test_date,
+            max_marks: maxMarks,
+            passing_marks: passingMarks,
+            status: targetStatus,
+            submitted_at: targetStatus === 'submitted' ? now : null,
+            updated_at: now,
+          },
+          {
+            onConflict: 'teacher_id,class_name,subject_name,term_name,test_date',
+          }
+        )
+        .select()
+        .single();
+
+      if (subErr) throw new Error(subErr.message);
+
+      const marksPayload = groupRows.map((r) => ({
+        submission_id: subRow.id,
+        student_id: r.student_id,
+        teacher_id: teacherId,
+        class_name: r.class_name,
+        subject_name: r.subject_name,
+        term_name: r.term_name,
+        test_date: r.test_date,
+        obtained_marks: r.is_absent ? null : r.obtained_marks,
+        max_marks: r.max_marks,
+        is_absent: r.is_absent,
+        remarks: r.remarks || '',
+        updated_at: now,
+      }));
+
+      const { error: marksErr } = await supabase.from('marks').upsert(marksPayload, {
+        onConflict: 'student_id,class_name,subject_name,term_name,test_date',
+      });
+      if (marksErr) throw new Error(marksErr.message);
+    }
+
+    const state = await fetchAllData(mode);
+    return {
+      submissionsCount: groups.size,
+      marksCount: rows.length,
+      state,
+    };
+  }
+
+  // Demo mode
+  const db = loadDemoState();
+  for (const groupRows of groups.values()) {
+    const sample = groupRows[0];
+    const maxMarks = Math.max(...groupRows.map((x) => x.max_marks));
+    const passingMarks = Math.ceil(maxMarks * 0.33);
+
+    let sub = db.submissions.find(
+      (s) =>
+        s.teacher_id === teacherId &&
+        s.class_name === sample.class_name &&
+        s.subject_name === sample.subject_name &&
+        (s.term_name || DEFAULT_EXAM_TERM) === sample.term_name &&
+        (s.test_date || getTodayISO()) === sample.test_date
+    );
+
+    if (!sub) {
+      sub = {
+        id: makeId('sub'),
+        teacher_id: teacherId,
+        class_name: sample.class_name,
+        subject_name: sample.subject_name,
+        term_name: sample.term_name,
+        test_date: sample.test_date,
+        max_marks: maxMarks,
+        passing_marks: passingMarks,
+        status: targetStatus,
+        submitted_at: targetStatus === 'submitted' ? now : null,
+        unlocked_at: null,
+        unlocked_by: null,
+        admin_note: '',
+        updated_at: now,
+      };
+      db.submissions.push(sub);
+    } else {
+      sub.status = targetStatus;
+      sub.max_marks = maxMarks;
+      sub.passing_marks = passingMarks;
+      sub.updated_at = now;
+      if (targetStatus === 'submitted') sub.submitted_at = now;
+    }
+
+    for (const r of groupRows) {
+      const existing = db.marks.find(
+        (m) =>
+          m.student_id === r.student_id &&
+          m.class_name === r.class_name &&
+          m.subject_name === r.subject_name &&
+          (m.term_name || DEFAULT_EXAM_TERM) === r.term_name &&
+          (m.test_date || getTodayISO()) === r.test_date
+      );
+      if (existing) {
+        existing.submission_id = sub.id;
+        existing.obtained_marks = r.is_absent ? null : r.obtained_marks;
+        existing.is_absent = r.is_absent;
+        existing.max_marks = r.max_marks;
+        existing.remarks = r.remarks || '';
+        existing.updated_at = now;
+      } else {
+        db.marks.push({
+          id: makeId('m'),
+          submission_id: sub.id,
+          student_id: r.student_id,
+          teacher_id: teacherId,
+          class_name: r.class_name,
+          subject_name: r.subject_name,
+          term_name: r.term_name,
+          test_date: r.test_date,
+          obtained_marks: r.is_absent ? null : r.obtained_marks,
+          max_marks: r.max_marks,
+          is_absent: r.is_absent,
+          remarks: r.remarks || '',
+          updated_at: now,
+        });
+      }
+    }
+  }
+
+  saveDemoState(db);
+  return {
+    submissionsCount: groups.size,
+    marksCount: rows.length,
+    state: db,
+  };
+}
+
+export async function bulkUpdateStudentContacts(
+  mode: DataSourceMode,
+  updates: Array<{ student_id: string; guardian_phone: string }>
+): Promise<{ updatedCount: number; state: AppDatabaseState }> {
+  if (updates.length === 0) {
+    throw new Error('No matched student contacts to update.');
+  }
+
+  if (mode === 'supabase') {
+    for (const u of updates) {
+      const { error } = await supabase
+        .from('students')
+        .update({ guardian_phone: u.guardian_phone })
+        .eq('id', u.student_id);
+      if (error) {
+        if (error.message.includes('guardian_phone')) {
+          throw new Error(
+            'Please run supabase/migration_contacts.sql in Supabase SQL Editor once to enable saving Contact Numbers.'
+          );
+        }
+        throw new Error(error.message);
+      }
+    }
+    const state = await fetchAllData(mode);
+    return { updatedCount: updates.length, state };
+  }
+
+  const db = loadDemoState();
+  for (const u of updates) {
+    const stu = db.students.find((s) => s.id === u.student_id);
+    if (stu) stu.guardian_phone = u.guardian_phone;
+  }
+  saveDemoState(db);
+  return { updatedCount: updates.length, state: db };
 }

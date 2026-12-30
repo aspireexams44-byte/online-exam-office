@@ -15,6 +15,7 @@ export interface ParsedStudentRow {
   roll_number: string;
   full_name: string;
   father_name: string;
+  guardian_phone: string;
   part: string;
   program: string;
   section: string;
@@ -40,7 +41,7 @@ function normalizeHeader(h: string): string {
 /**
  * Parses a CSV, XLS, or XLSX file into structured college student rows.
  * Accepts either:
- *  - Separate columns: Roll Number, Student Name, Father Name, Part, Class/Program, Section (Boys/Girls)
+ *  - Separate columns: Roll Number, Student Name, Father Name, Part, Class/Program, Section (Boys/Girls), Contact
  *  - OR combined Class column like "Part 1 - FSC Pre Engg (Boys)"
  */
 export async function parseStudentSpreadsheet(
@@ -86,6 +87,15 @@ export async function parseStudentSpreadsheet(
       n.guardian ||
       n.parent_name ||
       '';
+    const phone =
+      n.guardian_phone ||
+      n.contact_number ||
+      n.contact ||
+      n.phone ||
+      n.mobile ||
+      n.whatsapp ||
+      n.cell ||
+      '';
 
     const rawClass = n.class_name || n.class || n.program || n.group || '';
     const parsedCombined = parseClassName(rawClass);
@@ -110,6 +120,7 @@ export async function parseStudentSpreadsheet(
         roll_number: roll,
         full_name: name,
         father_name: father,
+        guardian_phone: phone,
         part: part || 'Part 1',
         program: program || className,
         section: section || 'Boys',
@@ -776,5 +787,332 @@ export function exportTeacherCredentialsExcel(
     .replace(/[^a-z0-9]+/g, '_')
     .slice(0, 30);
   XLSX.writeFile(wb, `${tag}_teacher_credentials.xlsx`);
+}
+
+// =====================================================================
+// Bulk Marks Upload (Excel / CSV) -> Auto-populate Subject & Date Marks
+// =====================================================================
+
+export interface ParsedBulkMarkRow {
+  roll_number: string;
+  student_id: string | null;
+  student_name: string;
+  class_name: string;
+  subject_name: string;
+  term_name: string;
+  test_date: string;
+  max_marks: number;
+  obtained_marks: number | null;
+  is_absent: boolean;
+  remarks: string;
+  matched: boolean;
+}
+
+function parseExcelDateValue(raw: unknown, fallbackISO: string): string {
+  if (raw === null || raw === undefined || raw === '') return fallbackISO;
+  if (typeof raw === 'number' && raw > 25000 && raw < 80000) {
+    // Excel serial date
+    const utcDays = Math.floor(raw - 25569);
+    const d = new Date(utcDays * 86400 * 1000);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toISOString().slice(0, 10);
+    }
+  }
+  const s = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  // DD/MM/YYYY or DD-MM-YYYY
+  const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmy) {
+    const [, dd, mm, yyyy] = dmy;
+    return `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
+  }
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString().slice(0, 10);
+  }
+  return fallbackISO;
+}
+
+export async function parseBulkMarksSpreadsheet(
+  file: File,
+  students: AppDatabaseState['students'],
+  defaults: {
+    term_name: string;
+    test_date: string;
+    max_marks: number;
+    subject_name?: string;
+  }
+): Promise<ParsedBulkMarkRow[]> {
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array' });
+  const firstSheetName = workbook.SheetNames[0];
+  if (!firstSheetName) {
+    throw new Error('The uploaded file contains no sheets.');
+  }
+  const sheet = workbook.Sheets[firstSheetName];
+  const jsonRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
+    defval: '',
+  });
+
+  if (jsonRows.length === 0) {
+    throw new Error('No data rows found in the uploaded file.');
+  }
+
+  const studentByRoll = new Map(
+    students.map((s) => [s.roll_number.trim().toUpperCase(), s])
+  );
+
+  const parsed: ParsedBulkMarkRow[] = [];
+
+  for (const rawRow of jsonRows) {
+    const n: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(rawRow)) {
+      n[normalizeHeader(k)] = v;
+    }
+
+    const roll = String(
+      n.roll_number ||
+        n.roll_no ||
+        n.roll ||
+        n.rollnumber ||
+        n.reg_no ||
+        n.student_id ||
+        ''
+    ).trim();
+    if (!roll) continue;
+
+    const stu = studentByRoll.get(roll.toUpperCase());
+    const subject = String(
+      n.subject || n.subject_name || n.course || defaults.subject_name || ''
+    ).trim();
+    if (!subject) continue;
+
+    const term =
+      String(n.term || n.term_name || n.exam || n.exam_term || '').trim() ||
+      defaults.term_name;
+    const testDate = parseExcelDateValue(
+      n.test_date || n.date || n.exam_date,
+      defaults.test_date
+    );
+
+    const rawMax = Number(n.total_marks || n.max_marks || n.total || 0);
+    const maxMarks =
+      Number.isFinite(rawMax) && rawMax > 0 ? rawMax : defaults.max_marks;
+
+    const rawObtStr = String(
+      n.obtained_marks ?? n.obtained ?? n.marks ?? n.score ?? ''
+    )
+      .trim()
+      .toUpperCase();
+    const rawAbsStr = String(n.absent ?? n.is_absent ?? n.status ?? '')
+      .trim()
+      .toUpperCase();
+
+    const isAbsent =
+      rawObtStr === 'ABS' ||
+      rawObtStr === 'A' ||
+      rawObtStr === 'ABSENT' ||
+      rawAbsStr === 'YES' ||
+      rawAbsStr === 'TRUE' ||
+      rawAbsStr === '1' ||
+      rawAbsStr === 'ABS' ||
+      rawAbsStr === 'ABSENT';
+
+    let obtainedMarks: number | null = null;
+    if (!isAbsent && rawObtStr !== '') {
+      const num = Number(rawObtStr);
+      if (!Number.isNaN(num) && num >= 0) {
+        obtainedMarks = Math.min(Math.round(num * 100) / 100, maxMarks);
+      }
+    }
+
+    const remarks = String(n.remarks || n.note || '').trim();
+
+    parsed.push({
+      roll_number: stu?.roll_number || roll,
+      student_id: stu?.id || null,
+      student_name: stu?.full_name || 'Not found in student roster',
+      class_name: stu?.class_name || '',
+      subject_name: subject,
+      term_name: term,
+      test_date: testDate,
+      max_marks: maxMarks,
+      obtained_marks: obtainedMarks,
+      is_absent: isAbsent,
+      remarks,
+      matched: Boolean(stu),
+    });
+  }
+
+  if (parsed.length === 0) {
+    throw new Error(
+      'Could not find Roll Number & Subject/Marks columns. Include: Roll Number, Subject, Obtained Marks (and optional Term, Test Date, Total Marks, Absent).'
+    );
+  }
+
+  return parsed;
+}
+
+export function downloadBulkMarksTemplate(): void {
+  const today = getTodayISO();
+  const rows = [
+    {
+      'Roll Number': 'P1-PE-B-01',
+      Subject: 'Physics',
+      'Exam / Term': 'Periodic Test 1',
+      'Test Date': today,
+      'Total Marks': 50,
+      'Obtained Marks': 44,
+      Absent: 'No',
+      Remarks: '',
+    },
+    {
+      'Roll Number': 'P1-PE-B-02',
+      Subject: 'Physics',
+      'Exam / Term': 'Periodic Test 1',
+      'Test Date': today,
+      'Total Marks': 50,
+      'Obtained Marks': 'ABS',
+      Absent: 'Yes',
+      Remarks: 'Medical leave',
+    },
+    {
+      'Roll Number': 'P1-PE-B-01',
+      Subject: 'Mathematics',
+      'Exam / Term': 'Periodic Test 1',
+      'Test Date': today,
+      'Total Marks': 50,
+      'Obtained Marks': 47,
+      Absent: 'No',
+      Remarks: '',
+    },
+  ];
+  const ws = XLSX.utils.json_to_sheet(rows);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Bulk Marks');
+  XLSX.writeFile(wb, 'bulk_marks_upload_template.xlsx');
+}
+
+// =====================================================================
+// Contact Numbers Upload (Excel / CSV) + Phone Normalizers for SMS/WA
+// =====================================================================
+
+export interface ParsedContactRow {
+  roll_number: string;
+  student_id: string | null;
+  student_name: string;
+  class_name: string;
+  guardian_phone: string;
+  matched: boolean;
+}
+
+export function normalizePhoneForWhatsApp(raw: string): string {
+  const digits = (raw || '').replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) return digits.slice(2);
+  if (digits.startsWith('0') && digits.length === 11) {
+    return `92${digits.slice(1)}`;
+  }
+  if (digits.length === 10 && digits.startsWith('3')) {
+    return `92${digits}`;
+  }
+  return digits;
+}
+
+export function normalizePhoneForSMS(raw: string): string {
+  const wa = normalizePhoneForWhatsApp(raw);
+  if (!wa) return '';
+  return `+${wa}`;
+}
+
+export async function parseContactsSpreadsheet(
+  file: File,
+  students: AppDatabaseState['students']
+): Promise<ParsedContactRow[]> {
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array' });
+  const firstSheetName = workbook.SheetNames[0];
+  if (!firstSheetName) {
+    throw new Error('The uploaded file contains no sheets.');
+  }
+  const sheet = workbook.Sheets[firstSheetName];
+  const jsonRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
+    defval: '',
+  });
+
+  if (jsonRows.length === 0) {
+    throw new Error('No rows found in the uploaded file.');
+  }
+
+  const studentByRoll = new Map(
+    students.map((s) => [s.roll_number.trim().toUpperCase(), s])
+  );
+
+  const parsed: ParsedContactRow[] = [];
+
+  for (const rawRow of jsonRows) {
+    const n: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawRow)) {
+      n[normalizeHeader(k)] = String(v ?? '').trim();
+    }
+
+    const roll =
+      n.roll_number ||
+      n.roll_no ||
+      n.roll ||
+      n.rollnumber ||
+      n.reg_no ||
+      n.student_id ||
+      '';
+    const phone =
+      n.guardian_phone ||
+      n.contact_number ||
+      n.contact ||
+      n.phone ||
+      n.mobile ||
+      n.whatsapp ||
+      n.cell ||
+      n.number ||
+      '';
+
+    if (!roll || !phone) continue;
+    const stu = studentByRoll.get(roll.toUpperCase());
+
+    parsed.push({
+      roll_number: stu?.roll_number || roll,
+      student_id: stu?.id || null,
+      student_name: stu?.full_name || n.student_name || n.name || 'Not found',
+      class_name: stu?.class_name || '',
+      guardian_phone: phone,
+      matched: Boolean(stu),
+    });
+  }
+
+  if (parsed.length === 0) {
+    throw new Error(
+      'Could not find Roll Number & Contact Number columns. Include: Roll Number and Contact Number (or Phone / Mobile / Guardian Phone).'
+    );
+  }
+
+  return parsed;
+}
+
+export function downloadContactsTemplate(): void {
+  const rows = [
+    {
+      'Roll Number': 'P1-PE-B-01',
+      'Student Name': 'Hamza Ali Khan',
+      'Contact Number': '03001234567',
+    },
+    {
+      'Roll Number': 'P1-PE-B-02',
+      'Student Name': 'Usman Farooq',
+      'Contact Number': '03219876543',
+    },
+  ];
+  const ws = XLSX.utils.json_to_sheet(rows);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Contacts');
+  XLSX.writeFile(wb, 'student_contacts_template.xlsx');
 }
 
