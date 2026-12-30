@@ -47,6 +47,7 @@ export interface Submission {
   teacher_id: string;
   class_name: string;
   subject_name: string;
+  term_name?: string;
   test_date?: string;
   max_marks: number;
   passing_marks?: number;
@@ -65,6 +66,7 @@ export interface MarkRecord {
   teacher_id: string;
   class_name: string;
   subject_name: string;
+  term_name?: string;
   test_date?: string;
   obtained_marks: number | null;
   max_marks: number;
@@ -79,6 +81,7 @@ export interface TeacherTestSelection {
   section: string;
   class_name: string;
   subject_name: string;
+  term_name: string;
   test_date: string;
   total_marks: number;
   passing_marks: number;

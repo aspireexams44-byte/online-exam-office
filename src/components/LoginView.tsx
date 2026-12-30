@@ -7,7 +7,6 @@ import {
   LogIn,
   Database,
   AlertCircle,
-  GraduationCap,
 } from 'lucide-react';
 import type { AdminUser, DataSourceMode, ExamSettings, Role, Teacher } from '../types';
 import { loginAdmin, loginTeacher } from '../lib/dataService';
@@ -59,8 +58,8 @@ export function LoginView({
       <header className="w-full bg-slate-900 text-white border-b border-slate-800">
         <div className="mx-auto max-w-5xl px-4 py-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
-              <GraduationCap className="h-5 w-5" />
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white p-1 shadow-sm">
+              <img src="/logo.png" alt="College Logo" className="h-full w-full object-contain" />
             </div>
             <div className="min-w-0">
               <p className="text-sm font-bold leading-tight truncate">
@@ -94,7 +93,10 @@ export function LoginView({
       {/* Main Content */}
       <main className="flex-1 flex items-center justify-center px-4 py-8 sm:py-12">
         <div className="w-full max-w-md space-y-6 animate-fade-up">
-          <div className="text-center space-y-2">
+          <div className="text-center space-y-2.5">
+            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-white p-2 shadow-sm border border-slate-200">
+              <img src="/logo.png" alt="College Logo" className="h-full w-full object-contain" />
+            </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
               Online Exam Office
             </h1>

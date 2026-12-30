@@ -27,12 +27,15 @@ import {
   UserPlus,
   AlertTriangle,
   GraduationCap,
+  Award,
 } from 'lucide-react';
 import { TeachersManagerTab } from './TeachersManagerTab';
+import { IndividualStudentReportModal } from './IndividualStudentReportModal';
 import type {
   AdminUser,
   AppDatabaseState,
   DataSourceMode,
+  Student,
   Submission,
   SubmissionStatus,
   Teacher,
@@ -41,8 +44,11 @@ import {
   COLLEGE_PARTS,
   COLLEGE_PROGRAMS,
   COLLEGE_SECTIONS,
+  DEFAULT_EXAM_TERM,
+  EXAM_TERM_GROUPS,
   formatClassName,
   formatDisplayDate,
+  getSubjectsForProgram,
   getTodayISO,
   parseClassName,
 } from '../lib/college';
@@ -97,9 +103,14 @@ export function AdminPanel({
   const [partFilter, setPartFilter] = useState<string>('ALL');
   const [programFilter, setProgramFilter] = useState<string>('ALL');
   const [sectionFilter, setSectionFilter] = useState<string>('ALL');
+  const [subjectFilter, setSubjectFilter] = useState<string>('ALL');
+  const [termFilter, setTermFilter] = useState<string>('ALL');
   const [dateFilter, setDateFilter] = useState<string>('ALL');
   const [masterSearch, setMasterSearch] = useState('');
   const [studentSearch, setStudentSearch] = useState('');
+
+  // Individual Student Report Card Modal
+  const [reportStudent, setReportStudent] = useState<Student | null>(null);
 
   // Modals
   const [unlockTarget, setUnlockTarget] = useState<Submission | null>(null);
@@ -152,9 +163,29 @@ export function AdminPanel({
   const [savingSettings, setSavingSettings] = useState(false);
 
   const filterOptions: MasterFilterOptions = useMemo(
-    () => ({ partFilter, programFilter, sectionFilter, dateFilter }),
-    [partFilter, programFilter, sectionFilter, dateFilter]
+    () => ({
+      partFilter,
+      programFilter,
+      sectionFilter,
+      subjectFilter,
+      termFilter,
+      dateFilter,
+    }),
+    [partFilter, programFilter, sectionFilter, subjectFilter, termFilter, dateFilter]
   );
+
+  const availableSubjects = useMemo(() => {
+    const base = getSubjectsForProgram(
+      programFilter === 'ALL' ? undefined : programFilter
+    );
+    const set = new Set<string>(base);
+    db.submissions.forEach((s) => {
+      if (programFilter === 'ALL' || parseClassName(s.class_name).program === programFilter) {
+        if (s.subject_name) set.add(s.subject_name);
+      }
+    });
+    return Array.from(set);
+  }, [programFilter, db.submissions]);
 
   const availableDates = useMemo(() => {
     const s = new Set<string>();
@@ -171,6 +202,7 @@ export function AdminPanel({
         const teacher = db.teachers.find((t) => t.id === sub.teacher_id);
         const info = parseClassName(sub.class_name);
         const tDate = sub.test_date || getTodayISO();
+        const tTerm = sub.term_name || DEFAULT_EXAM_TERM;
         const totalStudents = db.students.filter(
           (s) => s.class_name === sub.class_name
         ).length;
@@ -178,6 +210,7 @@ export function AdminPanel({
           (m) =>
             m.class_name === sub.class_name &&
             m.subject_name === sub.subject_name &&
+            (m.term_name || DEFAULT_EXAM_TERM) === tTerm &&
             (m.test_date || getTodayISO()) === tDate &&
             (m.is_absent || m.obtained_marks !== null)
         ).length;
@@ -186,6 +219,7 @@ export function AdminPanel({
           teacher,
           info,
           tDate,
+          tTerm,
           totalStudents,
           enteredCount,
           pct:
@@ -200,11 +234,14 @@ export function AdminPanel({
           return false;
         if (sectionFilter !== 'ALL' && item.info.section !== sectionFilter)
           return false;
+        if (subjectFilter !== 'ALL' && item.sub.subject_name !== subjectFilter)
+          return false;
+        if (termFilter !== 'ALL' && item.tTerm !== termFilter) return false;
         if (dateFilter !== 'ALL' && item.tDate !== dateFilter) return false;
         return true;
       })
       .sort((a, b) => b.tDate.localeCompare(a.tDate));
-  }, [db, partFilter, programFilter, sectionFilter, dateFilter]);
+  }, [db, partFilter, programFilter, sectionFilter, subjectFilter, termFilter, dateFilter]);
 
   const kpis = useMemo(() => {
     const totalSheets = submissionCards.length;
@@ -445,15 +482,15 @@ export function AdminPanel({
     { id: 'settings', label: 'Settings', icon: <Settings className="h-4 w-4" /> },
   ];
 
-  function renderCollegeFilterBar(showDate = true) {
+  function renderCollegeFilterBar(showTestFilters = true) {
     return (
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+      <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5">
         <select
           value={partFilter}
           onChange={(e) => setPartFilter(e.target.value)}
           className="min-h-[46px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800"
         >
-          <option value="ALL">All Parts (1 &amp; 2)</option>
+          <option value="ALL">All Parts (Part 1 &amp; 2)</option>
           {COLLEGE_PARTS.map((p) => (
             <option key={p} value={p}>
               {p}
@@ -463,10 +500,13 @@ export function AdminPanel({
 
         <select
           value={programFilter}
-          onChange={(e) => setProgramFilter(e.target.value)}
+          onChange={(e) => {
+            setProgramFilter(e.target.value);
+            setSubjectFilter('ALL');
+          }}
           className="min-h-[46px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800"
         >
-          <option value="ALL">All Classes</option>
+          <option value="ALL">All Programmes / Classes</option>
           {COLLEGE_PROGRAMS.map((p) => (
             <option key={p} value={p}>
               {p}
@@ -479,7 +519,7 @@ export function AdminPanel({
           onChange={(e) => setSectionFilter(e.target.value)}
           className="min-h-[46px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800"
         >
-          <option value="ALL">Boys &amp; Girls</option>
+          <option value="ALL">Boys &amp; Girls (All)</option>
           {COLLEGE_SECTIONS.map((s) => (
             <option key={s} value={s}>
               {s} Section
@@ -487,19 +527,51 @@ export function AdminPanel({
           ))}
         </select>
 
-        {showDate && (
-          <select
-            value={dateFilter}
-            onChange={(e) => setDateFilter(e.target.value)}
-            className="min-h-[46px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800"
-          >
-            <option value="ALL">All Test Dates</option>
-            {availableDates.map((d) => (
-              <option key={d} value={d}>
-                {formatDisplayDate(d)}
-              </option>
-            ))}
-          </select>
+        {showTestFilters && (
+          <>
+            <select
+              value={subjectFilter}
+              onChange={(e) => setSubjectFilter(e.target.value)}
+              className="min-h-[46px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800"
+            >
+              <option value="ALL">All Subjects</option>
+              {availableSubjects.map((sub) => (
+                <option key={sub} value={sub}>
+                  {sub}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={termFilter}
+              onChange={(e) => setTermFilter(e.target.value)}
+              className="min-h-[46px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800"
+            >
+              <option value="ALL">All Exams / Terms</option>
+              {EXAM_TERM_GROUPS.map((g) => (
+                <optgroup key={g.label} label={g.label}>
+                  {g.options.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+
+            <select
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+              className="min-h-[46px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800"
+            >
+              <option value="ALL">All Test Dates</option>
+              {availableDates.map((d) => (
+                <option key={d} value={d}>
+                  {formatDisplayDate(d)}
+                </option>
+              ))}
+            </select>
+          </>
         )}
       </div>
     );
@@ -507,18 +579,23 @@ export function AdminPanel({
 
   return (
     <div className="min-h-screen bg-slate-50">
-      <PrintableReport db={db} filters={filterOptions} />
+      <PrintableReport db={db} filters={filterOptions} active={!reportStudent} />
 
       <div className="no-print flex flex-col min-h-screen">
         <header className="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800 shadow-xs">
           <div className="mx-auto max-w-7xl px-4 py-3 flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-emerald-300 truncate">
-                Admin Control Panel · {admin.full_name}
-              </p>
-              <h1 className="text-base sm:text-lg font-bold truncate leading-tight">
-                {db.settings.institution_name}
-              </h1>
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white p-1 shadow-xs">
+                <img src="/logo.png" alt="College Logo" className="h-full w-full object-contain" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-emerald-300 truncate">
+                  Admin Control Panel · {admin.full_name}
+                </p>
+                <h1 className="text-base sm:text-lg font-bold truncate leading-tight">
+                  {db.settings.institution_name}
+                </h1>
+              </div>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
@@ -677,7 +754,7 @@ export function AdminPanel({
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                   {submissionCards.map(
-                    ({ sub, teacher, info, tDate, totalStudents, enteredCount, pct }) => (
+                    ({ sub, teacher, info, tDate, tTerm, totalStudents, enteredCount, pct }) => (
                       <article
                         key={sub.id}
                         className="rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 shadow-xs flex flex-col gap-3.5"
@@ -704,6 +781,9 @@ export function AdminPanel({
                                   {info.section}
                                 </span>
                               )}
+                              <span className="rounded-md bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-900">
+                                {tTerm}
+                              </span>
                             </div>
                             <h3 className="text-base font-bold text-slate-900">
                               {sub.subject_name}
@@ -910,20 +990,27 @@ export function AdminPanel({
                         <th className="py-3.5 px-4 font-bold text-center">
                           Result
                         </th>
+                        <th className="py-3.5 px-4 font-bold text-center">
+                          Report Card
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {filteredMasterRows.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={7 + masterData.columns.length}
+                            colSpan={8 + masterData.columns.length}
                             className="py-12 text-center text-slate-500"
                           >
                             No students match your current filter.
                           </td>
                         </tr>
                       ) : (
-                        filteredMasterRows.map((r) => (
+                        filteredMasterRows.map((r) => {
+                          const studentObj = db.students.find(
+                            (s) => s.id === r.student_id
+                          );
+                          return (
                           <tr key={r.student_id} className="hover:bg-slate-50/80">
                             <td className="py-3 px-4 font-mono font-bold text-slate-900 sticky left-0 bg-white whitespace-nowrap border-r border-slate-100">
                               {r.roll_number}
@@ -966,6 +1053,7 @@ export function AdminPanel({
                                 (s) =>
                                   s.class_name === r.class_name &&
                                   s.subject_name === c.subject_name &&
+                                  (s.term_name || DEFAULT_EXAM_TERM) === c.term_name &&
                                   (s.test_date || getTodayISO()) === c.test_date
                               );
                               return (
@@ -1009,8 +1097,19 @@ export function AdminPanel({
                             <td className="py-3 px-4 text-center">
                               <ResultStatusBadge status={r.result_status} />
                             </td>
+                            <td className="py-3 px-4 text-center whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => studentObj && setReportStudent(studentObj)}
+                                className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-bold text-white hover:bg-slate-800 cursor-pointer"
+                              >
+                                <Award className="h-3.5 w-3.5" />
+                                Result Card
+                              </button>
+                            </td>
                           </tr>
-                        ))
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
@@ -1199,17 +1298,27 @@ export function AdminPanel({
                                 {section}
                               </span>
                             </td>
-                            <td className="py-3 px-4 text-right">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleDeleteStudent(stu.id, stu.full_name)
-                                }
-                                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
-                                aria-label={`Remove ${stu.full_name}`}
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setReportStudent(stu)}
+                                  className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-800 hover:bg-slate-100 cursor-pointer"
+                                >
+                                  <Award className="h-3.5 w-3.5 text-blue-700" />
+                                  Report
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleDeleteStudent(stu.id, stu.full_name)
+                                  }
+                                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                                  aria-label={`Remove ${stu.full_name}`}
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -1628,6 +1737,13 @@ export function AdminPanel({
             </button>
           </form>
         </div>
+      )}
+      {reportStudent && (
+        <IndividualStudentReportModal
+          student={reportStudent}
+          db={db}
+          onClose={() => setReportStudent(null)}
+        />
       )}
     </div>
   );

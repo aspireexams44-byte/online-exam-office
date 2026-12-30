@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import type { AppDatabaseState, ExamSettings } from '../types';
 import {
+  DEFAULT_EXAM_TERM,
   formatClassName,
   formatDisplayDate,
   getTodayISO,
@@ -24,6 +25,8 @@ export interface MasterFilterOptions {
   partFilter?: string;
   programFilter?: string;
   sectionFilter?: string;
+  subjectFilter?: string;
+  termFilter?: string;
   dateFilter?: string;
 }
 
@@ -196,8 +199,9 @@ export function calculateGrade(percentage: number): {
 }
 
 export interface MasterSubjectColumn {
-  key: string; // `${subject_name}__${test_date}`
+  key: string; // `${subject_name}__${term_name}__${test_date}`
   subject_name: string;
+  term_name: string;
   test_date: string;
   max_marks: number;
   class_name: string;
@@ -218,6 +222,7 @@ export interface MasterStudentRow {
     string,
     {
       subject_name: string;
+      term_name: string;
       test_date: string;
       teacher_id: string;
       max_marks: number;
@@ -234,6 +239,19 @@ export interface MasterStudentRow {
   result_status: 'Pass' | 'Fail' | 'Incomplete' | 'Absent';
 }
 
+function makeColumnLabel(
+  subjectName: string,
+  termName: string,
+  testDate: string,
+  termFilter: string,
+  dateFilter: string
+): string {
+  const parts = [subjectName];
+  if (termFilter === 'ALL') parts.push(termName);
+  if (dateFilter === 'ALL') parts.push(formatDisplayDate(testDate));
+  return parts.length === 1 ? parts[0] : `${parts[0]} (${parts.slice(1).join(' · ')})`;
+}
+
 export function buildMasterResults(
   db: AppDatabaseState,
   filters: MasterFilterOptions = {}
@@ -245,6 +263,8 @@ export function buildMasterResults(
     partFilter = 'ALL',
     programFilter = 'ALL',
     sectionFilter = 'ALL',
+    subjectFilter = 'ALL',
+    termFilter = 'ALL',
     dateFilter = 'ALL',
   } = filters;
 
@@ -260,48 +280,48 @@ export function buildMasterResults(
   });
 
   const studentClassSet = new Set(filteredStudents.map((s) => s.class_name));
-
-  // Build unique (subject_name, test_date) columns from submissions & marks matching filtered classes
   const colMap = new Map<string, MasterSubjectColumn>();
 
   for (const sub of db.submissions) {
     if (!studentClassSet.has(sub.class_name)) continue;
+    const term = sub.term_name || DEFAULT_EXAM_TERM;
     const tDate = sub.test_date || getTodayISO();
+    if (subjectFilter !== 'ALL' && sub.subject_name !== subjectFilter) continue;
+    if (termFilter !== 'ALL' && term !== termFilter) continue;
     if (dateFilter !== 'ALL' && tDate !== dateFilter) continue;
-    const key = `${sub.subject_name}__${tDate}`;
+    const key = `${sub.subject_name}__${term}__${tDate}`;
     if (!colMap.has(key)) {
       colMap.set(key, {
         key,
         subject_name: sub.subject_name,
+        term_name: term,
         test_date: tDate,
         max_marks: sub.max_marks,
         class_name: sub.class_name,
         teacher_id: sub.teacher_id,
-        label:
-          dateFilter !== 'ALL'
-            ? sub.subject_name
-            : `${sub.subject_name} (${formatDisplayDate(tDate)})`,
+        label: makeColumnLabel(sub.subject_name, term, tDate, termFilter, dateFilter),
       });
     }
   }
 
   for (const m of db.marks) {
     if (!studentClassSet.has(m.class_name)) continue;
+    const term = m.term_name || DEFAULT_EXAM_TERM;
     const tDate = m.test_date || getTodayISO();
+    if (subjectFilter !== 'ALL' && m.subject_name !== subjectFilter) continue;
+    if (termFilter !== 'ALL' && term !== termFilter) continue;
     if (dateFilter !== 'ALL' && tDate !== dateFilter) continue;
-    const key = `${m.subject_name}__${tDate}`;
+    const key = `${m.subject_name}__${term}__${tDate}`;
     if (!colMap.has(key)) {
       colMap.set(key, {
         key,
         subject_name: m.subject_name,
+        term_name: term,
         test_date: tDate,
         max_marks: m.max_marks,
         class_name: m.class_name,
         teacher_id: m.teacher_id,
-        label:
-          dateFilter !== 'ALL'
-            ? m.subject_name
-            : `${m.subject_name} (${formatDisplayDate(tDate)})`,
+        label: makeColumnLabel(m.subject_name, term, tDate, termFilter, dateFilter),
       });
     }
   }
@@ -309,6 +329,7 @@ export function buildMasterResults(
   const columns = Array.from(colMap.values()).sort(
     (a, b) =>
       a.test_date.localeCompare(b.test_date) ||
+      a.term_name.localeCompare(b.term_name) ||
       a.subject_name.localeCompare(b.subject_name)
   );
 
@@ -333,6 +354,7 @@ export function buildMasterResults(
         (s) =>
           s.class_name === stu.class_name &&
           s.subject_name === col.subject_name &&
+          (s.term_name || DEFAULT_EXAM_TERM) === col.term_name &&
           (s.test_date || getTodayISO()) === col.test_date
       );
       const m = db.marks.find(
@@ -340,6 +362,7 @@ export function buildMasterResults(
           x.student_id === stu.id &&
           x.class_name === stu.class_name &&
           x.subject_name === col.subject_name &&
+          (x.term_name || DEFAULT_EXAM_TERM) === col.term_name &&
           (x.test_date || getTodayISO()) === col.test_date
       );
 
@@ -367,6 +390,7 @@ export function buildMasterResults(
 
       cells[col.key] = {
         subject_name: col.subject_name,
+        term_name: col.term_name,
         test_date: col.test_date,
         teacher_id: sub?.teacher_id || m?.teacher_id || col.teacher_id,
         max_marks: maxMarks,
@@ -451,14 +475,16 @@ function makeFlatExportRows(db: AppDatabaseState, filters: MasterFilterOptions) 
 function makeFileTag(filters: MasterFilterOptions, settings?: ExamSettings) {
   const parts = [
     settings?.exam_title || 'college_results',
+    filters.termFilter && filters.termFilter !== 'ALL' ? filters.termFilter : '',
     filters.partFilter && filters.partFilter !== 'ALL' ? filters.partFilter : '',
     filters.programFilter && filters.programFilter !== 'ALL' ? filters.programFilter : '',
     filters.sectionFilter && filters.sectionFilter !== 'ALL' ? filters.sectionFilter : '',
+    filters.subjectFilter && filters.subjectFilter !== 'ALL' ? filters.subjectFilter : '',
     filters.dateFilter && filters.dateFilter !== 'ALL' ? filters.dateFilter : '',
   ]
     .filter(Boolean)
     .join('_');
-  return parts.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 60);
+  return parts.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 70);
 }
 
 export function exportResultsToCSV(
@@ -491,6 +517,7 @@ export function exportResultsToExcel(
   const subSummary = db.submissions.map((sub) => {
     const teacher = db.teachers.find((t) => t.id === sub.teacher_id);
     const info = parseClassName(sub.class_name);
+    const term = sub.term_name || DEFAULT_EXAM_TERM;
     const totalStudents = db.students.filter(
       (s) => s.class_name === sub.class_name
     ).length;
@@ -498,12 +525,14 @@ export function exportResultsToExcel(
       (m) =>
         m.class_name === sub.class_name &&
         m.subject_name === sub.subject_name &&
+        (m.term_name || DEFAULT_EXAM_TERM) === term &&
         (m.test_date || getTodayISO()) === (sub.test_date || getTodayISO()) &&
         (m.is_absent || m.obtained_marks !== null)
     ).length;
     return {
       'Teacher ID': teacher?.teacher_code || '—',
       'Teacher Name': teacher?.full_name || '—',
+      Term: term,
       Part: info.part,
       Class: info.program,
       Section: info.section,

@@ -14,7 +14,117 @@ export type CollegeProgram = (typeof COLLEGE_PROGRAMS)[number];
 export const COLLEGE_SECTIONS = ['Boys', 'Girls'] as const;
 export type CollegeSection = (typeof COLLEGE_SECTIONS)[number];
 
+export const PROGRAM_SUBJECTS: Record<CollegeProgram, readonly string[]> = {
+  'FSC Pre Engg': [
+    'English',
+    'Urdu',
+    'Islamiat / Pak Studies',
+    'Mathematics',
+    'Physics',
+    'Chemistry',
+  ],
+  'FSC Pre Medical': [
+    'English',
+    'Urdu',
+    'Islamiat / Pak Studies',
+    'Biology',
+    'Physics',
+    'Chemistry',
+  ],
+  'ICS Jinnah': [
+    'English',
+    'Urdu',
+    'Islamiat / Pak Studies',
+    'Mathematics',
+    'Computer Science',
+    'Physics',
+  ],
+  'ICS Iqbal': [
+    'English',
+    'Urdu',
+    'Islamiat / Pak Studies',
+    'Mathematics',
+    'Computer Science',
+    'Statistics',
+  ],
+  'FA IT': [
+    'English',
+    'Urdu',
+    'Islamiat / Pak Studies',
+    'Information Technology',
+    'Economics',
+    'Education',
+  ],
+  ICOM: [
+    'English',
+    'Urdu',
+    'Islamiat / Pak Studies',
+    'Principles of Accounting',
+    'Principles of Economics',
+    'Principles of Commerce',
+    'Business Math & Statistics',
+  ],
+};
+
+export function getSubjectsForProgram(program?: string): string[] {
+  if (program && program in PROGRAM_SUBJECTS) {
+    return [...PROGRAM_SUBJECTS[program as CollegeProgram]];
+  }
+  const set = new Set<string>();
+  Object.values(PROGRAM_SUBJECTS).forEach((list) =>
+    list.forEach((sub) => set.add(sub))
+  );
+  return Array.from(set);
+}
+
 export const QUICK_TOTAL_MARKS = [20, 25, 30, 50, 75, 100] as const;
+
+export const EXAM_TERM_GROUPS = [
+  {
+    label: 'Periodic Tests',
+    options: [
+      'Periodic Test 1',
+      'Periodic Test 2',
+      'Periodic Test 3',
+      'Periodic Test 4',
+      'Periodic Test 5',
+      'Periodic Test 6',
+      'Periodic Test 7',
+      'Periodic Test 8',
+      'Periodic Test 9',
+      'Periodic Test 10',
+    ],
+  },
+  {
+    label: 'Send Up Exams',
+    options: ['Send Up Exams', 'Resend Up Exams'],
+  },
+  {
+    label: 'Test Series',
+    options: [
+      'Test Series 1',
+      'Test Series 2',
+      'Test Series 3',
+      'Test Series 4',
+      'Test Series 5',
+      'Test Series 6',
+      'Test Series 7',
+      'Test Series 8',
+      'Test Series 9',
+      'Test Series 10',
+    ],
+  },
+  {
+    label: 'Pre Board',
+    options: ['Pre Board'],
+  },
+] as const;
+
+export const EXAM_TERMS: readonly string[] = EXAM_TERM_GROUPS.flatMap(
+  (g) => [...g.options]
+);
+
+export const DEFAULT_EXAM_TERM = 'Periodic Test 1';
 
 export function formatClassName(
   part: string,

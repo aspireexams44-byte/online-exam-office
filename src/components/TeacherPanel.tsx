@@ -15,7 +15,7 @@ import {
   ArrowRight,
   Calendar,
   Hash,
-  GraduationCap,
+  ClipboardList,
 } from 'lucide-react';
 import type {
   AppDatabaseState,
@@ -29,9 +29,12 @@ import {
   COLLEGE_PARTS,
   COLLEGE_PROGRAMS,
   COLLEGE_SECTIONS,
+  DEFAULT_EXAM_TERM,
+  EXAM_TERM_GROUPS,
   QUICK_TOTAL_MARKS,
   formatClassName,
   formatDisplayDate,
+  getSubjectsForProgram,
   getTodayISO,
   parseClassName,
 } from '../lib/college';
@@ -74,13 +77,52 @@ export function TeacherPanel({
   const [selectedSection, setSelectedSection] = useState<string>(
     defaultParsed.section || 'Boys'
   );
+  const [selectedTerm, setSelectedTerm] = useState<string>(DEFAULT_EXAM_TERM);
   const [testDate, setTestDate] = useState<string>(getTodayISO());
   const [totalMarksInput, setTotalMarksInput] = useState<string>(
     String(teacher.max_marks || 50)
   );
-  const [subjectInput, setSubjectInput] = useState<string>(
-    teacher.assigned_subject || ''
+  const initialProgramSubjects = getSubjectsForProgram(
+    defaultParsed.program &&
+      COLLEGE_PROGRAMS.includes(
+        defaultParsed.program as (typeof COLLEGE_PROGRAMS)[number]
+      )
+      ? defaultParsed.program
+      : COLLEGE_PROGRAMS[0]
   );
+  const initialSubject =
+    teacher.assigned_subject &&
+    initialProgramSubjects.includes(teacher.assigned_subject)
+      ? teacher.assigned_subject
+      : initialProgramSubjects[0] || teacher.assigned_subject || '';
+
+  const [subjectInput, setSubjectInput] = useState<string>(initialSubject);
+  const [useCustomSubject, setUseCustomSubject] = useState<boolean>(
+    Boolean(
+      teacher.assigned_subject &&
+        !initialProgramSubjects.includes(teacher.assigned_subject)
+    )
+  );
+
+  const programSubjects = useMemo(
+    () => getSubjectsForProgram(selectedProgram),
+    [selectedProgram]
+  );
+
+  function handleSelectProgram(program: string) {
+    setSelectedProgram(program);
+    const nextSubs = getSubjectsForProgram(program);
+    if (!useCustomSubject && !nextSubs.includes(subjectInput)) {
+      if (
+        teacher.assigned_subject &&
+        nextSubs.includes(teacher.assigned_subject)
+      ) {
+        setSubjectInput(teacher.assigned_subject);
+      } else if (nextSubs.length > 0) {
+        setSubjectInput(nextSubs[0]);
+      }
+    }
+  }
 
   // Active loaded class/test (Step 2)
   const [activeSelection, setActiveSelection] =
@@ -105,7 +147,7 @@ export function TeacherPanel({
     [db.students, previewClassName]
   );
 
-  // Existing submission for preview selection (so teacher sees if date already has draft/locked marks)
+  // Existing submission for preview selection (so teacher sees if term + date already has draft/locked marks)
   const previewExistingSub = useMemo(
     () =>
       db.submissions.find(
@@ -113,9 +155,10 @@ export function TeacherPanel({
           s.teacher_id === teacher.id &&
           s.class_name === previewClassName &&
           s.subject_name === subjectInput.trim() &&
+          (s.term_name || DEFAULT_EXAM_TERM) === selectedTerm &&
           (s.test_date || getTodayISO()) === testDate
       ),
-    [db.submissions, teacher.id, previewClassName, subjectInput, testDate]
+    [db.submissions, teacher.id, previewClassName, subjectInput, selectedTerm, testDate]
   );
 
   // Recent submissions by this teacher
@@ -150,6 +193,7 @@ export function TeacherPanel({
         s.teacher_id === teacher.id &&
         s.class_name === previewClassName &&
         s.subject_name === cleanSubject &&
+        (s.term_name || DEFAULT_EXAM_TERM) === selectedTerm &&
         (s.test_date || getTodayISO()) === testDate
     );
 
@@ -165,6 +209,7 @@ export function TeacherPanel({
       section: selectedSection,
       class_name: previewClassName,
       subject_name: cleanSubject,
+      term_name: selectedTerm,
       test_date: testDate,
       total_marks: effectiveMax,
       passing_marks: effectivePass,
@@ -174,6 +219,7 @@ export function TeacherPanel({
   function openExistingSubmission(
     className: string,
     subjectName: string,
+    termName: string,
     subDate: string,
     maxMarks: number,
     passingMarks?: number
@@ -182,6 +228,7 @@ export function TeacherPanel({
     setSelectedPart(info.part || 'Part 1');
     setSelectedProgram(info.program || COLLEGE_PROGRAMS[0]);
     setSelectedSection(info.section || 'Boys');
+    setSelectedTerm(termName || DEFAULT_EXAM_TERM);
     setTestDate(subDate);
     setTotalMarksInput(String(maxMarks));
     setSubjectInput(subjectName);
@@ -193,6 +240,7 @@ export function TeacherPanel({
       section: info.section || 'Boys',
       class_name: className,
       subject_name: subjectName,
+      term_name: termName || DEFAULT_EXAM_TERM,
       test_date: subDate,
       total_marks: maxMarks,
       passing_marks: passingMarks ?? Math.ceil(maxMarks * 0.33),
@@ -214,6 +262,7 @@ export function TeacherPanel({
         s.teacher_id === teacher.id &&
         s.class_name === activeSelection.class_name &&
         s.subject_name === activeSelection.subject_name &&
+        (s.term_name || DEFAULT_EXAM_TERM) === activeSelection.term_name &&
         (s.test_date || getTodayISO()) === activeSelection.test_date
     );
   }, [db.submissions, teacher.id, activeSelection]);
@@ -229,6 +278,7 @@ export function TeacherPanel({
           x.student_id === stu.id &&
           x.class_name === activeSelection.class_name &&
           x.subject_name === activeSelection.subject_name &&
+          (x.term_name || DEFAULT_EXAM_TERM) === activeSelection.term_name &&
           (x.test_date || getTodayISO()) === activeSelection.test_date
       );
       return {
@@ -358,8 +408,8 @@ export function TeacherPanel({
         <header className="sticky top-0 z-30 bg-slate-900 text-white border-b border-slate-800 shadow-xs">
           <div className="mx-auto max-w-3xl px-4 py-3 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-600">
-                <GraduationCap className="h-5 w-5" />
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white p-1 shadow-xs">
+                <img src="/logo.png" alt="College Logo" className="h-full w-full object-contain" />
               </div>
               <div className="min-w-0">
                 <p className="text-xs font-medium text-blue-300 truncate">
@@ -441,7 +491,7 @@ export function TeacherPanel({
                   <button
                     key={program}
                     type="button"
-                    onClick={() => setSelectedProgram(program)}
+                    onClick={() => handleSelectProgram(program)}
                     className={`min-h-[56px] rounded-xl border-2 px-3 py-2 text-sm font-bold leading-tight transition cursor-pointer active:scale-[0.98] ${
                       selectedProgram === program
                         ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
@@ -454,10 +504,67 @@ export function TeacherPanel({
               </div>
             </div>
 
-            {/* 3. Section Selector (Boys / Girls) */}
+            {/* 3. Subject Selector for Selected Programme */}
+            <div className="space-y-2">
+              <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500">
+                <BookOpen className="h-3.5 w-3.5" />
+                3. Select Subject ({selectedProgram})
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {programSubjects.map((sub) => {
+                  const active = !useCustomSubject && subjectInput === sub;
+                  return (
+                    <button
+                      key={sub}
+                      type="button"
+                      onClick={() => {
+                        setUseCustomSubject(false);
+                        setSubjectInput(sub);
+                      }}
+                      className={`min-h-[48px] rounded-xl border-2 px-3 py-2 text-xs sm:text-sm font-bold leading-tight transition cursor-pointer active:scale-[0.98] ${
+                        active
+                          ? 'border-blue-700 bg-blue-50 text-blue-900 shadow-xs'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
+                      }`}
+                    >
+                      {sub}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseCustomSubject(true);
+                    if (programSubjects.includes(subjectInput)) {
+                      setSubjectInput('');
+                    }
+                  }}
+                  className={`min-h-[48px] rounded-xl border-2 px-3 py-2 text-xs sm:text-sm font-bold leading-tight transition cursor-pointer ${
+                    useCustomSubject
+                      ? 'border-blue-700 bg-blue-50 text-blue-900'
+                      : 'border-dashed border-slate-300 bg-slate-50 text-slate-600 hover:border-slate-400'
+                  }`}
+                >
+                  + Other Subject
+                </button>
+              </div>
+              {useCustomSubject && (
+                <input
+                  id="test-subject"
+                  type="text"
+                  required
+                  value={subjectInput}
+                  onChange={(e) => setSubjectInput(e.target.value)}
+                  placeholder="Enter custom subject name…"
+                  className="w-full min-h-[48px] rounded-xl border border-slate-300 bg-white px-4 text-base font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              )}
+            </div>
+
+            {/* 4. Section Selector (Boys / Girls) */}
             <div className="space-y-2">
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
-                3. Select Section
+                4. Select Section
               </label>
               <div className="grid grid-cols-2 gap-2.5">
                 {COLLEGE_SECTIONS.map((section) => {
@@ -486,7 +593,7 @@ export function TeacherPanel({
             {/* Live Selection Preview Strip */}
             <div className="rounded-xl bg-slate-100 border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
               <div className="text-sm font-bold text-slate-900">
-                {previewClassName}
+                {previewClassName} · <span className="text-blue-700">{subjectInput || 'Select Subject'}</span>
               </div>
               <div className="flex items-center gap-2">
                 {previewExistingSub && (
@@ -505,25 +612,32 @@ export function TeacherPanel({
               </div>
             </div>
 
-            {/* 4. Subject, Test Date & Total Marks */}
+            {/* 5. Term / Exam, Calendar Test Date & Total Marks */}
             <div className="space-y-3 pt-1 border-t border-slate-100">
               <div className="space-y-1.5">
                 <label
-                  htmlFor="test-subject"
+                  htmlFor="test-term"
                   className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500"
                 >
-                  <BookOpen className="h-3.5 w-3.5" />
-                  Subject
+                  <ClipboardList className="h-3.5 w-3.5" />
+                  Exam / Term
                 </label>
-                <input
-                  id="test-subject"
-                  type="text"
-                  required
-                  value={subjectInput}
-                  onChange={(e) => setSubjectInput(e.target.value)}
-                  placeholder="e.g. Physics, Mathematics, Computer Science"
-                  className="w-full min-h-[50px] rounded-xl border border-slate-300 bg-white px-4 text-base font-semibold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-                />
+                <select
+                  id="test-term"
+                  value={selectedTerm}
+                  onChange={(e) => setSelectedTerm(e.target.value)}
+                  className="w-full min-h-[52px] rounded-xl border border-slate-300 bg-white px-4 text-base font-bold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                >
+                  {EXAM_TERM_GROUPS.map((group) => (
+                    <optgroup key={group.label} label={group.label}>
+                      {group.options.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -615,6 +729,7 @@ export function TeacherPanel({
                       openExistingSubmission(
                         sub.class_name,
                         sub.subject_name,
+                        sub.term_name || DEFAULT_EXAM_TERM,
                         sub.test_date || getTodayISO(),
                         sub.max_marks,
                         sub.passing_marks
@@ -628,6 +743,9 @@ export function TeacherPanel({
                       </span>
                       <SubmissionStatusBadge status={sub.status} />
                     </div>
+                    <p className="text-xs font-semibold text-blue-700">
+                      {sub.term_name || DEFAULT_EXAM_TERM}
+                    </p>
                     <p className="text-xs text-slate-600 tabular-nums">
                       <strong>{sub.subject_name}</strong> ·{' '}
                       {formatDisplayDate(sub.test_date)} · Total {sub.max_marks}
@@ -658,7 +776,7 @@ export function TeacherPanel({
             </button>
             <div className="min-w-0">
               <p className="text-xs font-medium text-blue-300 truncate">
-                {activeSelection.subject_name} · {formatDisplayDate(activeSelection.test_date)}
+                {activeSelection.term_name} · {activeSelection.subject_name} · {formatDisplayDate(activeSelection.test_date)}
               </p>
               <h1 className="text-sm sm:text-base font-bold truncate leading-tight">
                 {activeSelection.class_name}
@@ -696,6 +814,9 @@ export function TeacherPanel({
                   }`}
                 >
                   {activeSelection.section}
+                </span>
+                <span className="rounded-md bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-900">
+                  {activeSelection.term_name}
                 </span>
               </div>
               <p className="text-xs text-slate-600 pt-1">
@@ -1009,6 +1130,7 @@ export function TeacherPanel({
               </h2>
               <p className="text-sm text-slate-600">
                 <strong>{activeSelection.class_name}</strong> ·{' '}
+                <strong>{activeSelection.term_name}</strong> ·{' '}
                 <strong>{activeSelection.subject_name}</strong> ·{' '}
                 {formatDisplayDate(activeSelection.test_date)} (Total{' '}
                 {activeSelection.total_marks})

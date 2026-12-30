@@ -5,9 +5,11 @@ import { formatDisplayDate } from '../lib/college';
 interface PrintableReportProps {
   db: AppDatabaseState;
   filters: MasterFilterOptions;
+  active?: boolean;
 }
 
-export function PrintableReport({ db, filters }: PrintableReportProps) {
+export function PrintableReport({ db, filters, active = true }: PrintableReportProps) {
+  if (!active) return null;
   const { rows, columns } = buildMasterResults(db, filters);
 
   const passedCount = rows.filter((r) => r.result_status === 'Pass').length;
@@ -23,6 +25,8 @@ export function PrintableReport({ db, filters }: PrintableReportProps) {
     filters.partFilter && filters.partFilter !== 'ALL' ? filters.partFilter : 'All Parts',
     filters.programFilter && filters.programFilter !== 'ALL' ? filters.programFilter : 'All Classes',
     filters.sectionFilter && filters.sectionFilter !== 'ALL' ? filters.sectionFilter : 'Boys & Girls',
+    filters.subjectFilter && filters.subjectFilter !== 'ALL' ? filters.subjectFilter : 'All Subjects',
+    filters.termFilter && filters.termFilter !== 'ALL' ? filters.termFilter : 'All Terms',
     filters.dateFilter && filters.dateFilter !== 'ALL'
       ? formatDisplayDate(filters.dateFilter)
       : 'All Dates',
@@ -30,17 +34,24 @@ export function PrintableReport({ db, filters }: PrintableReportProps) {
 
   return (
     <div className="print-only print-card">
-      <div className="border-b-2 border-slate-900 pb-4 mb-5 flex items-end justify-between">
-        <div>
-          <p className="text-xs uppercase tracking-widest text-slate-600 font-semibold">
-            Office of the Controller of Examinations
-          </p>
-          <h1 className="text-2xl font-bold text-slate-900 mt-0.5">
-            {db.settings.institution_name}
-          </h1>
-          <p className="text-sm font-semibold text-slate-700 mt-0.5">
-            {db.settings.exam_title} · Academic Year {db.settings.academic_year}
-          </p>
+      <div className="border-b-2 border-slate-900 pb-4 mb-5 flex items-end justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <img
+            src="/logo.png"
+            alt="College Logo"
+            className="h-16 w-16 object-contain shrink-0"
+          />
+          <div>
+            <p className="text-xs uppercase tracking-widest text-slate-600 font-semibold">
+              Office of the Controller of Examinations
+            </p>
+            <h1 className="text-2xl font-bold text-slate-900 mt-0.5">
+              {db.settings.institution_name}
+            </h1>
+            <p className="text-sm font-semibold text-slate-700 mt-0.5">
+              {db.settings.exam_title} · Academic Year {db.settings.academic_year}
+            </p>
+          </div>
         </div>
         <div className="text-right text-xs text-slate-700 space-y-0.5">
           <p>
