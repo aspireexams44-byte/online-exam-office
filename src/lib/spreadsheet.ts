@@ -8,6 +8,8 @@ import {
   normalizePart,
   normalizeProgram,
   normalizeSection,
+  calculatePassingMarks,
+  getPassingPercentage,
   parseClassName,
 } from './college';
 
@@ -195,18 +197,23 @@ export function downloadStudentTemplate(): void {
   XLSX.writeFile(wb, 'college_student_upload_template.xlsx');
 }
 
-export function calculateGrade(percentage: number): {
+export function calculateGrade(
+  percentage: number,
+  passingPercentage = 33
+): {
   grade: string;
   label: string;
   isPass: boolean;
 } {
+  if (percentage < passingPercentage) {
+    return { grade: 'F', label: 'Fail', isPass: false };
+  }
   if (percentage >= 90) return { grade: 'A+', label: 'Outstanding', isPass: true };
   if (percentage >= 80) return { grade: 'A', label: 'Excellent', isPass: true };
   if (percentage >= 70) return { grade: 'B', label: 'Very Good', isPass: true };
   if (percentage >= 60) return { grade: 'C', label: 'Good', isPass: true };
   if (percentage >= 50) return { grade: 'D', label: 'Satisfactory', isPass: true };
-  if (percentage >= 33) return { grade: 'E', label: 'Pass', isPass: true };
-  return { grade: 'F', label: 'Fail', isPass: false };
+  return { grade: 'E', label: 'Pass', isPass: true };
 }
 
 export interface MasterSubjectColumn {
@@ -382,7 +389,7 @@ export function buildMasterResults(
 
       const maxMarks = m?.max_marks || sub?.max_marks || col.max_marks;
       const passingMarks =
-        sub?.passing_marks ?? Math.ceil(maxMarks * 0.33);
+        calculatePassingMarks(maxMarks, stu.class_name, part);
       const isAbsent = Boolean(m?.is_absent);
       const obtained = m && !m.is_absent ? m.obtained_marks : null;
 
@@ -421,7 +428,7 @@ export function buildMasterResults(
 
     const percentage =
       totalMax > 0 ? Math.round((totalObt / totalMax) * 1000) / 10 : 0;
-    const gradeInfo = calculateGrade(percentage);
+    const gradeInfo = calculateGrade(percentage, getPassingPercentage(stu.class_name, part));
 
     let result_status: MasterStudentRow['result_status'] = 'Incomplete';
     if (relevantCols === 0 || !anyEntered) result_status = 'Incomplete';
