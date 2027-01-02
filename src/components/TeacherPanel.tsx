@@ -26,17 +26,24 @@ import type {
   TeacherTestSelection,
 } from '../types';
 import {
+  BS_PROGRAMS,
+  BS_SEMESTERS,
   COLLEGE_PARTS,
   COLLEGE_PROGRAMS,
   COLLEGE_SECTIONS,
+  DEFAULT_BS_TERM,
   DEFAULT_EXAM_TERM,
   EXAM_TERM_GROUPS,
+  PROGRAM_LEVELS,
   QUICK_TOTAL_MARKS,
+  calculatePassingMarks,
   formatClassName,
   formatDisplayDate,
+  getPassingPercentage,
   getSubjectsForProgram,
   getTodayISO,
   parseClassName,
+  type ProgramLevel,
 } from '../lib/college';
 import { saveTeacherSubmission } from '../lib/dataService';
 import { SubmissionStatusBadge } from './StatusBadge';
@@ -65,19 +72,33 @@ export function TeacherPanel({
     [teacher.assigned_class]
   );
 
-  // Step 1 selector state
+  // Step 1 selector state (Inter / BS)
+  const [selectedLevel, setSelectedLevel] = useState<ProgramLevel>(
+    defaultParsed.level === 'BS' ? 'BS' : 'Inter'
+  );
   const [selectedPart, setSelectedPart] = useState<string>(
-    defaultParsed.part || 'Part 1'
+    defaultParsed.level === 'BS'
+      ? defaultParsed.part || BS_SEMESTERS[0]
+      : defaultParsed.part || 'Part 1'
   );
   const [selectedProgram, setSelectedProgram] = useState<string>(
-    defaultParsed.program && COLLEGE_PROGRAMS.includes(defaultParsed.program as (typeof COLLEGE_PROGRAMS)[number])
+    defaultParsed.level === 'BS'
+      ? BS_PROGRAMS.includes(defaultParsed.program as (typeof BS_PROGRAMS)[number])
+        ? defaultParsed.program
+        : BS_PROGRAMS[0]
+      : defaultParsed.program &&
+        COLLEGE_PROGRAMS.includes(
+          defaultParsed.program as (typeof COLLEGE_PROGRAMS)[number]
+        )
       ? defaultParsed.program
       : COLLEGE_PROGRAMS[0]
   );
   const [selectedSection, setSelectedSection] = useState<string>(
-    defaultParsed.section || 'Boys'
+    defaultParsed.level === 'BS' ? '' : defaultParsed.section || 'Boys'
   );
-  const [selectedTerm, setSelectedTerm] = useState<string>(DEFAULT_EXAM_TERM);
+  const [selectedTerm, setSelectedTerm] = useState<string>(
+    defaultParsed.level === 'BS' ? DEFAULT_BS_TERM : DEFAULT_EXAM_TERM
+  );
   const [testDate, setTestDate] = useState<string>(getTodayISO());
   const [totalMarksInput, setTotalMarksInput] = useState<string>(
     String(teacher.max_marks || 50)
@@ -109,8 +130,30 @@ export function TeacherPanel({
     [selectedProgram]
   );
 
+  function handleSelectLevel(level: ProgramLevel) {
+    setSelectedLevel(level);
+    if (level === 'BS') {
+      setSelectedProgram(BS_PROGRAMS[0]);
+      setSelectedPart(BS_SEMESTERS[0]);
+      setSelectedSection('');
+      setSelectedTerm(DEFAULT_BS_TERM);
+      setUseCustomSubject(true);
+      setSubjectInput('');
+    } else {
+      const nextProg = COLLEGE_PROGRAMS[0];
+      setSelectedProgram(nextProg);
+      setSelectedPart('Part 1');
+      setSelectedSection('Boys');
+      setSelectedTerm(DEFAULT_EXAM_TERM);
+      setUseCustomSubject(false);
+      const nextSubs = getSubjectsForProgram(nextProg);
+      setSubjectInput(nextSubs[0] || '');
+    }
+  }
+
   function handleSelectProgram(program: string) {
     setSelectedProgram(program);
+    if (selectedLevel === 'BS') return;
     const nextSubs = getSubjectsForProgram(program);
     if (!useCustomSubject && !nextSubs.includes(subjectInput)) {
       if (
@@ -139,7 +182,13 @@ export function TeacherPanel({
   const previewClassName = formatClassName(
     selectedPart,
     selectedProgram,
-    selectedSection
+    selectedLevel === 'BS' ? '' : selectedSection
+  );
+  const previewPassingPct = getPassingPercentage(previewClassName, selectedPart);
+  const previewPassingMarks = calculatePassingMarks(
+    Number(totalMarksInput) > 0 ? Number(totalMarksInput) : 0,
+    previewClassName,
+    selectedPart
   );
 
   const previewStudentCount = useMemo(
@@ -177,8 +226,17 @@ export function TeacherPanel({
 
   function handleEnterClassData(e?: React.FormEvent) {
     if (e) e.preventDefault();
-    const cleanSubject = subjectInput.trim() || teacher.assigned_subject;
+    const cleanSubject =
+      selectedLevel === 'BS'
+        ? subjectInput.trim()
+        : subjectInput.trim() || teacher.assigned_subject;
     const totalMarks = Number(totalMarksInput);
+    const effectiveTerm = selectedLevel === 'BS' ? DEFAULT_BS_TERM : selectedTerm;
+
+    if (!cleanSubject) {
+      onNotify('Please enter the Subject name.', 'error');
+      return;
+    }
     if (!testDate) {
       onNotify('Please select a Test Date.', 'error');
       return;
@@ -193,23 +251,26 @@ export function TeacherPanel({
         s.teacher_id === teacher.id &&
         s.class_name === previewClassName &&
         s.subject_name === cleanSubject &&
-        (s.term_name || DEFAULT_EXAM_TERM) === selectedTerm &&
+        (s.term_name || DEFAULT_EXAM_TERM) === effectiveTerm &&
         (s.test_date || getTodayISO()) === testDate
     );
 
     const effectiveMax = existingSub?.max_marks || totalMarks;
-    const effectivePass =
-      existingSub?.passing_marks ?? Math.ceil(effectiveMax * 0.33);
+    const effectivePass = calculatePassingMarks(
+      effectiveMax,
+      previewClassName,
+      selectedPart
+    );
 
     setHasUnsavedChanges(false);
     setSearch('');
     setActiveSelection({
       part: selectedPart,
       program: selectedProgram,
-      section: selectedSection,
+      section: selectedLevel === 'BS' ? '' : selectedSection,
       class_name: previewClassName,
       subject_name: cleanSubject,
-      term_name: selectedTerm,
+      term_name: effectiveTerm,
       test_date: testDate,
       total_marks: effectiveMax,
       passing_marks: effectivePass,
@@ -222,28 +283,31 @@ export function TeacherPanel({
     termName: string,
     subDate: string,
     maxMarks: number,
-    passingMarks?: number
+    _passingMarks?: number
   ) {
     const info = parseClassName(className);
-    setSelectedPart(info.part || 'Part 1');
-    setSelectedProgram(info.program || COLLEGE_PROGRAMS[0]);
-    setSelectedSection(info.section || 'Boys');
-    setSelectedTerm(termName || DEFAULT_EXAM_TERM);
+    const isBS = info.level === 'BS';
+    setSelectedLevel(isBS ? 'BS' : 'Inter');
+    setSelectedPart(info.part || (isBS ? BS_SEMESTERS[0] : 'Part 1'));
+    setSelectedProgram(info.program || (isBS ? BS_PROGRAMS[0] : COLLEGE_PROGRAMS[0]));
+    setSelectedSection(isBS ? '' : info.section || 'Boys');
+    setSelectedTerm(isBS ? DEFAULT_BS_TERM : termName || DEFAULT_EXAM_TERM);
+    setUseCustomSubject(isBS);
     setTestDate(subDate);
     setTotalMarksInput(String(maxMarks));
     setSubjectInput(subjectName);
     setHasUnsavedChanges(false);
     setSearch('');
     setActiveSelection({
-      part: info.part || 'Part 1',
+      part: info.part || (isBS ? BS_SEMESTERS[0] : 'Part 1'),
       program: info.program || className,
-      section: info.section || 'Boys',
+      section: isBS ? '' : info.section || 'Boys',
       class_name: className,
       subject_name: subjectName,
-      term_name: termName || DEFAULT_EXAM_TERM,
+      term_name: isBS ? DEFAULT_BS_TERM : termName || DEFAULT_EXAM_TERM,
       test_date: subDate,
       total_marks: maxMarks,
-      passing_marks: passingMarks ?? Math.ceil(maxMarks * 0.33),
+      passing_marks: calculatePassingMarks(maxMarks, className, info.part),
     });
   }
 
@@ -457,6 +521,105 @@ export function TeacherPanel({
             onSubmit={handleEnterClassData}
             className="rounded-2xl bg-white border border-slate-200 shadow-xs p-4 sm:p-6 space-y-5"
           >
+            {/* 0. Portal Level Selector (Inter / BS) */}
+            <div className="space-y-2">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                Select Program Level
+              </label>
+              <div className="grid grid-cols-2 gap-2.5 p-1.5 rounded-2xl bg-slate-100 border border-slate-200">
+                {PROGRAM_LEVELS.map((level) => {
+                  const active = selectedLevel === level;
+                  return (
+                    <button
+                      key={level}
+                      type="button"
+                      id={`select-level-${level.toLowerCase()}`}
+                      onClick={() => handleSelectLevel(level)}
+                      className={`min-h-[52px] rounded-xl text-base font-extrabold transition cursor-pointer active:scale-[0.98] ${
+                        active
+                          ? level === 'BS'
+                            ? 'bg-indigo-700 text-white shadow-sm'
+                            : 'bg-slate-900 text-white shadow-sm'
+                          : 'text-slate-700 hover:bg-white/70'
+                      }`}
+                    >
+                      {level === 'Inter' ? 'Inter (Part 1 & 2)' : 'BS (Sem 1 – 8)'}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {selectedLevel === 'BS' ? (
+              <>
+                {/* 1. BS Programme Selector */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                    1. Select BS Programme
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
+                    {BS_PROGRAMS.map((program) => (
+                      <button
+                        key={program}
+                        type="button"
+                        onClick={() => setSelectedProgram(program)}
+                        className={`min-h-[50px] rounded-xl border-2 px-2.5 py-2 text-xs sm:text-sm font-bold leading-tight transition cursor-pointer active:scale-[0.98] ${
+                          selectedProgram === program
+                            ? 'border-indigo-700 bg-indigo-700 text-white shadow-xs'
+                            : 'border-slate-200 bg-white text-slate-800 hover:border-indigo-300'
+                        }`}
+                      >
+                        {program}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 2. BS Semester Selector (1–8) */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                    2. Select Semester (1 to 8)
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {BS_SEMESTERS.map((sem) => (
+                      <button
+                        key={sem}
+                        type="button"
+                        onClick={() => setSelectedPart(sem)}
+                        className={`min-h-[48px] rounded-xl border-2 px-3 text-sm font-extrabold transition cursor-pointer active:scale-[0.98] ${
+                          selectedPart === sem
+                            ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
+                            : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-slate-400'
+                        }`}
+                      >
+                        {sem}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 3. BS Subject Text Input */}
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="bs-subject-input"
+                    className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500"
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                    3. Subject Name (Type manually)
+                  </label>
+                  <input
+                    id="bs-subject-input"
+                    type="text"
+                    required
+                    value={subjectInput}
+                    onChange={(e) => setSubjectInput(e.target.value)}
+                    placeholder="e.g. Data Structures, Linear Algebra, Literary Criticism…"
+                    className="w-full min-h-[52px] rounded-xl border border-slate-300 bg-white px-4 text-base font-semibold text-slate-900 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600/20"
+                  />
+                </div>
+              </>
+            ) : (
+              <>
             {/* 1. Part Selector */}
             <div className="space-y-2">
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -590,6 +753,9 @@ export function TeacherPanel({
               </div>
             </div>
 
+              </>
+            )}
+
             {/* Live Selection Preview Strip */}
             <div className="rounded-xl bg-slate-100 border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
               <div className="text-sm font-bold text-slate-900">
@@ -622,22 +788,33 @@ export function TeacherPanel({
                   <ClipboardList className="h-3.5 w-3.5" />
                   Exam / Term
                 </label>
-                <select
-                  id="test-term"
-                  value={selectedTerm}
-                  onChange={(e) => setSelectedTerm(e.target.value)}
-                  className="w-full min-h-[52px] rounded-xl border border-slate-300 bg-white px-4 text-base font-bold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-                >
-                  {EXAM_TERM_GROUPS.map((group) => (
-                    <optgroup key={group.label} label={group.label}>
-                      {group.options.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
+                {selectedLevel === 'BS' ? (
+                  <div className="w-full min-h-[52px] rounded-xl border border-indigo-200 bg-indigo-50 px-4 flex items-center justify-between">
+                    <span className="text-base font-extrabold text-indigo-900">
+                      {DEFAULT_BS_TERM}
+                    </span>
+                    <span className="rounded-full bg-indigo-700 px-2.5 py-0.5 text-xs font-bold text-white">
+                      BS Passing: 50%
+                    </span>
+                  </div>
+                ) : (
+                  <select
+                    id="test-term"
+                    value={selectedTerm}
+                    onChange={(e) => setSelectedTerm(e.target.value)}
+                    className="w-full min-h-[52px] rounded-xl border border-slate-300 bg-white px-4 text-base font-bold text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  >
+                    {EXAM_TERM_GROUPS.filter((g) => g.label !== 'BS Exams').map((group) => (
+                      <optgroup key={group.label} label={group.label}>
+                        {group.options.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -701,6 +878,16 @@ export function TeacherPanel({
                     {m}
                   </button>
                 ))}
+              </div>
+
+              <div className="inline-flex items-center gap-2 rounded-lg bg-slate-100 border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-700">
+                <span>Passing Criteria:</span>
+                <span className="text-blue-700">{previewPassingPct}%</span>
+                {Number(totalMarksInput) > 0 && (
+                  <span className="text-slate-500">
+                    ({previewPassingMarks} / {totalMarksInput} marks to pass)
+                  </span>
+                )}
               </div>
             </div>
 
@@ -806,14 +993,19 @@ export function TeacherPanel({
                 <span className="rounded-md bg-slate-900 px-2 py-0.5 text-xs font-bold text-white">
                   {activeSelection.program}
                 </span>
-                <span
-                  className={`rounded-md px-2 py-0.5 text-xs font-bold ${
-                    activeSelection.section === 'Girls'
-                      ? 'bg-rose-100 text-rose-800'
-                      : 'bg-sky-100 text-sky-800'
-                  }`}
-                >
-                  {activeSelection.section}
+                {activeSelection.section && (
+                  <span
+                    className={`rounded-md px-2 py-0.5 text-xs font-bold ${
+                      activeSelection.section === 'Girls'
+                        ? 'bg-rose-100 text-rose-800'
+                        : 'bg-sky-100 text-sky-800'
+                    }`}
+                  >
+                    {activeSelection.section}
+                  </span>
+                )}
+                <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-xs font-bold text-emerald-900">
+                  Pass: {getPassingPercentage(activeSelection.class_name, activeSelection.part)}% ({activeSelection.passing_marks})
                 </span>
                 <span className="rounded-md bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-900">
                   {activeSelection.term_name}

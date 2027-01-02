@@ -6,6 +6,8 @@ import {
   DEFAULT_EXAM_TERM,
   formatDisplayDate,
   getTodayISO,
+  calculatePassingMarks,
+  getPassingPercentage,
   parseClassName,
 } from '../lib/college';
 import { calculateGrade } from '../lib/spreadsheet';
@@ -62,7 +64,7 @@ export function IndividualStudentReportModal({
           (x.test_date || getTodayISO()) === tDate
       );
       const maxMarks = m?.max_marks || sub.max_marks || 100;
-      const passingMarks = sub.passing_marks ?? Math.ceil(maxMarks * 0.33);
+      const passingMarks = calculatePassingMarks(maxMarks, student.class_name, part);
       const isAbsent = Boolean(m?.is_absent);
       const obt = m && !m.is_absent ? m.obtained_marks : null;
 
@@ -92,7 +94,7 @@ export function IndividualStudentReportModal({
       const key = `${m.subject_name}__${term}__${tDate}`;
       if (map.has(key)) continue;
       const maxMarks = m.max_marks || 100;
-      const passingMarks = Math.ceil(maxMarks * 0.33);
+      const passingMarks = calculatePassingMarks(maxMarks, student.class_name, part);
       const isAbsent = Boolean(m.is_absent);
       const obt = !isAbsent ? m.obtained_marks : null;
 
@@ -180,7 +182,7 @@ export function IndividualStudentReportModal({
     }
 
     const pct = totalMax > 0 ? Math.round((totalObt / totalMax) * 1000) / 10 : 0;
-    const gradeInfo = calculateGrade(pct);
+    const gradeInfo = calculateGrade(pct, getPassingPercentage(student.class_name, part));
     const allAbsent =
       visibleEntries.length > 0 && absentCount === visibleEntries.length;
 

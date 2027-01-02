@@ -44,6 +44,8 @@ import type {
   Teacher,
 } from '../types';
 import {
+  BS_PROGRAMS,
+  BS_SEMESTERS,
   COLLEGE_PARTS,
   COLLEGE_PROGRAMS,
   COLLEGE_SECTIONS,
@@ -502,12 +504,21 @@ export function AdminPanel({
           onChange={(e) => setPartFilter(e.target.value)}
           className="min-h-[46px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800"
         >
-          <option value="ALL">All Parts (Part 1 &amp; 2)</option>
-          {COLLEGE_PARTS.map((p) => (
-            <option key={p} value={p}>
-              {p}
-            </option>
-          ))}
+          <option value="ALL">All Parts &amp; Semesters</option>
+          <optgroup label="Inter">
+            {COLLEGE_PARTS.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </optgroup>
+          <optgroup label="BS Semesters">
+            {BS_SEMESTERS.map((sem) => (
+              <option key={sem} value={sem}>
+                {sem}
+              </option>
+            ))}
+          </optgroup>
         </select>
 
         <select
@@ -519,11 +530,20 @@ export function AdminPanel({
           className="min-h-[46px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-800"
         >
           <option value="ALL">All Programmes / Classes</option>
-          {COLLEGE_PROGRAMS.map((p) => (
-            <option key={p} value={p}>
-              {p}
-            </option>
-          ))}
+          <optgroup label="Inter">
+            {COLLEGE_PROGRAMS.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </optgroup>
+          <optgroup label="BS">
+            {BS_PROGRAMS.map((p) => (
+              <option key={p} value={p}>
+                BS {p}
+              </option>
+            ))}
+          </optgroup>
         </select>
 
         <select
@@ -1699,11 +1719,20 @@ export function AdminPanel({
                 }
                 className="min-h-[46px] rounded-xl border border-slate-300 bg-white px-2 text-xs font-bold"
               >
-                {COLLEGE_PARTS.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
+                <optgroup label="Inter">
+                  {COLLEGE_PARTS.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="BS Semesters">
+                  {BS_SEMESTERS.map((sem) => (
+                    <option key={sem} value={sem}>
+                      {sem}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
               <select
                 value={newStudent.program}
@@ -1712,11 +1741,20 @@ export function AdminPanel({
                 }
                 className="min-h-[46px] rounded-xl border border-slate-300 bg-white px-2 text-xs font-bold"
               >
-                {COLLEGE_PROGRAMS.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
+                <optgroup label="Inter">
+                  {COLLEGE_PROGRAMS.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="BS">
+                  {BS_PROGRAMS.map((p) => (
+                    <option key={p} value={p}>
+                      BS {p}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
               <select
                 value={newStudent.section}
@@ -1725,6 +1763,7 @@ export function AdminPanel({
                 }
                 className="min-h-[46px] rounded-xl border border-slate-300 bg-white px-2 text-xs font-bold"
               >
+                <option value="">No Section (BS)</option>
                 {COLLEGE_SECTIONS.map((s) => (
                   <option key={s} value={s}>
                     {s}
